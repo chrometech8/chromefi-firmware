@@ -1,0 +1,19 @@
+#!/bin/sh
+# Restores a session this device previously paused (see pause-session),
+# as long as it's within 30 days of the pause - otherwise there's nothing
+# left to resume (resume_session() already drops anything older). Public
+# (no admin auth) - scoped to whatever MAC the caller's own IP resolves to.
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+if [ -z "$mac" ]; then
+	printf '{"status":"error","message":"could not identify this device"}\n'
+	exit 0
+fi
+
+if resume_session "$mac"; then
+	printf '{"status":"ok"}\n'
+else
+	printf '{"status":"error","message":"no paused session to resume"}\n'
+fi

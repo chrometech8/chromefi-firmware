@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Stand-in for OpenWrt's `ubus` CLI - just enough for the pisowifi
+scripts, which only ever call `ubus call network.interface.wan status`
+to check WAN/internet connectivity (system-health, status, and the new
+activate-license / license-check.sh). There's no real
+`network.interface.wan` ubus object outside an actual router, so this
+always reports WAN as up by default - set UBUS_DEV_WAN_UP=0 in the
+environment before starting the dev server to simulate WAN being down
+instead (e.g. to exercise activate-license's "No internet connection"
+error path locally).
+"""
+import os
+import sys
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) >= 3 and args[0] == "call" and args[1] == "network.interface.wan" and args[2] == "status":
+        up = os.environ.get("UBUS_DEV_WAN_UP", "1") != "0"
+        print('{ "up": %s }' % ("true" if up else "false"))
+        return
+    print("{}")
+
+
+if __name__ == "__main__":
+    main()

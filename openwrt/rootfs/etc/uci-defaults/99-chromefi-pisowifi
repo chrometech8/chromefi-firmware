@@ -1,0 +1,76 @@
+#!/bin/sh
+# Runs once on first boot after flashing the ChromeFi sysupgrade image
+# (uci-defaults scripts run early, before services first start, and are
+# removed automatically after a successful exit 0). Everything is served
+# through OpenWrt's stock default uhttpd instance (home=/www,
+# cgi_prefix=/cgi-bin are already its defaults), with one override below.
+# Device-specific values (ESP32 MAC/IP, rate, secret, admin password) stay
+# out of here - set those from the admin dashboard at http://10.0.0.1/admin
+# after first boot instead.
+
+uci set network.lan.ipaddr='10.0.0.1'
+uci set network.lan.netmask='255.255.255.0'
+uci commit network
+
+# Without this, uhttpd's stock behavior is a plain 404 for any path that
+# isn't a real file - including every OS's captive-portal probe request
+# (iOS GET /hotspot-detect.html, Android GET /generate_204, Windows GET
+# /connecttest.txt, etc). A 404 there means the OS's "is this a captive
+# portal?" check comes back inconclusive, so it never shows the
+# auto-popup login sheet - the customer only reaches the portal if they
+# manually open a browser and type 10.0.0.1. Serving the client portal's
+# own index.html (200 OK, not a redirect - some OSes don't handle a 3xx
+# well here) for ANY unmatched path is what makes every OS reliably
+# recognize this as a captive portal and prompt automatically instead.
+uci set uhttpd.main.error_page='/index.html'
+uci commit uhttpd
+
+# Two WiFi networks on the first (2.4GHz - the ESP32 has no 5GHz radio)
+# radio: a guest-facing one the admin dashboard can rename/rebrand anytime
+# (Settings page), and a fixed, hidden one just for the ESP32 that never
+# changes - see config.h's own comment for why that separation matters.
+# radio0 ships disabled on a fresh image build until explicitly turned on.
+uci set wireless.radio0.disabled='0'
+uci -q delete wireless.guest
+uci set wireless.guest='wifi-iface'
+uci set wireless.guest.device='radio0'
+uci set wireless.guest.mode='ap'
+uci set wireless.guest.network='lan'
+uci set wireless.guest.ssid='ChromeFi PisoWifi'
+uci set wireless.guest.encryption='none'
+# Without these, hostapd's own inactivity poll can deauthenticate a
+# PAYING customer's phone after as little as ~80s of no traffic - a
+# phone's WiFi radio aggressively power-saves (screen off, or iOS closing
+# its captive-portal browser right after a successful payment stops the
+# status polling that was keeping it "active") and doesn't ack the poll
+# in time, so hostapd gives up well before any sane timeout and kicks
+# them, forcing a manual reconnect. skip_inactivity_poll stops hostapd
+# from actively probing idle clients at all; max_inactivity is a generous
+# backstop for the plain timeout. Guest only - esp32mgmt is a fixed,
+# always-active link that doesn't need this.
+uci set wireless.guest.max_inactivity='3600'
+uci set wireless.guest.skip_inactivity_poll='1'
+
+uci -q delete wireless.esp32mgmt
+uci set wireless.esp32mgmt='wifi-iface'
+uci set wireless.esp32mgmt.device='radio0'
+uci set wireless.esp32mgmt.mode='ap'
+uci set wireless.esp32mgmt.network='lan'
+uci set wireless.esp32mgmt.ssid='ChromeFi-ESP32-Link'
+uci set wireless.esp32mgmt.hidden='1'
+uci set wireless.esp32mgmt.encryption='psk2'
+uci set wireless.esp32mgmt.key='xb7wRxgVV66DM4ZPymsr'
+uci commit wireless
+# Not calling `wifi reload` here: uci-defaults scripts run synchronously
+# during early boot, so if bringing the radio up ever hangs instead of
+# failing fast, it would wedge the rest of boot indefinitely. The normal
+# boot sequence brings wireless up on its own right after this script
+# exits, so the committed config still takes effect - just one step later
+# and off this script's own execution path.
+
+chmod +x /www/cgi-bin/* /etc/pisowifi/*.sh /etc/init.d/pisowifi 2>/dev/null
+
+/etc/init.d/pisowifi enable
+/etc/init.d/pisowifi start
+
+exit 0

@@ -1,0 +1,118 @@
+#!/bin/sh
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+field_str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p"; }
+field_num() { echo "$body" | sed -n "s/.*\"$1\" *: *\([0-9][0-9]*\).*/\1/p"; }
+field_bool() { echo "$body" | sed -n "s/.*\"$1\" *: *\(true\|false\).*/\1/p"; }
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+is_valid_mac() {
+	case "$1" in
+		[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+			return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+is_valid_gpio() {
+	case "$1" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$1" -le 39 ]
+}
+
+is_valid_ipv4() {
+	ip="$1"
+	case "$ip" in *[!0-9.]*) return 1 ;; esac
+	saved_ifs="$IFS"
+	IFS=.
+	set -- $ip
+	IFS="$saved_ifs"
+	[ $# -eq 4 ] || return 1
+	for n in "$@"; do
+		[ "$n" -le 255 ] || return 1
+	done
+	return 0
+}
+
+minutes_per_peso="$(field_num minutes_per_peso)"
+esp32_mac="$(field_str esp32_mac)"
+esp32_ip="$(field_str esp32_ip)"
+portal_title="$(field_str portal_title)"
+shared_secret="$(field_str shared_secret)"
+new_password="$(field_str new_password)"
+coinslot_enabled="$(field_bool coinslot_enabled)"
+esp32_coin_pin="$(field_num esp32_coin_pin)"
+esp32_relay_pin="$(field_num esp32_relay_pin)"
+relay_active_window_secs="$(field_num relay_active_window_secs)"
+guest_ssid="$(field_str guest_ssid)"
+theme="$(field_str theme)"
+
+# The ChromeFi Flasher auto-derives a device's shared secret from its own
+# MAC with colons stripped (e.g. "4CC382E5164C"), when the Shared Secret
+# field is left blank at provisioning time. If that's what's being saved
+# here and esp32_mac wasn't ALSO given explicitly, re-derive it (colons
+# re-inserted) so the admin only has to paste the one value instead of
+# entering the MAC separately on the Coinslot page too.
+if [ -z "$esp32_mac" ]; then
+	case "$shared_secret" in
+		[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+			esp32_mac="$(echo "$shared_secret" | sed 's/\(..\)/\1:/g; s/:$//' | tr 'a-z' 'A-Z')"
+			;;
+	esac
+fi
+
+[ -n "$minutes_per_peso" ] && [ "$minutes_per_peso" -le 0 ] && fail "minutes_per_peso must be positive"
+[ -n "$esp32_mac" ] && ! is_valid_mac "$esp32_mac" && fail "esp32_mac is not a valid MAC address"
+[ -n "$esp32_ip" ] && ! is_valid_ipv4 "$esp32_ip" && fail "esp32_ip is not a valid IPv4 address"
+[ -n "$esp32_coin_pin" ] && ! is_valid_gpio "$esp32_coin_pin" && fail "esp32_coin_pin must be 0-39"
+[ -n "$esp32_relay_pin" ] && ! is_valid_gpio "$esp32_relay_pin" && fail "esp32_relay_pin must be 0-39"
+[ -n "$relay_active_window_secs" ] && [ "$relay_active_window_secs" -le 0 ] && fail "relay_active_window_secs must be positive"
+case "$theme" in
+	''|cyan|violet|emerald|sunset) ;;
+	*) fail "unknown theme" ;;
+esac
+
+[ -n "$minutes_per_peso" ] && uci set pisowifi.settings.rate_seconds_per_peso=$(( minutes_per_peso * 60 ))
+[ -n "$esp32_mac" ] && uci set pisowifi.settings.esp32_mac="$esp32_mac"
+[ -n "$esp32_ip" ] && uci set pisowifi.settings.esp32_ip="$esp32_ip"
+[ -n "$portal_title" ] && uci set pisowifi.settings.portal_title="$portal_title"
+[ -n "$shared_secret" ] && uci set pisowifi.settings.shared_secret="$shared_secret"
+[ -n "$esp32_coin_pin" ] && uci set pisowifi.settings.esp32_coin_pin="$esp32_coin_pin"
+[ -n "$esp32_relay_pin" ] && uci set pisowifi.settings.esp32_relay_pin="$esp32_relay_pin"
+[ -n "$relay_active_window_secs" ] && uci set pisowifi.settings.relay_active_window_secs="$relay_active_window_secs"
+[ -n "$theme" ] && uci set pisowifi.settings.theme="$theme"
+if [ -n "$new_password" ]; then
+	uci set pisowifi.settings.admin_password_hash="$(sha256_hex "chromefi:$new_password")"
+fi
+if [ -n "$coinslot_enabled" ]; then
+	[ "$coinslot_enabled" = "true" ] && uci set pisowifi.settings.coinslot_enabled='1' || uci set pisowifi.settings.coinslot_enabled='0'
+fi
+uci commit pisowifi
+
+if [ -n "$esp32_mac" ] && [ -n "$esp32_ip" ]; then
+	uci -q delete dhcp.pisowifi_esp32
+	uci set dhcp.pisowifi_esp32="host"
+	uci set dhcp.pisowifi_esp32.name="pisowifi-esp32"
+	uci set dhcp.pisowifi_esp32.mac="$esp32_mac"
+	uci set dhcp.pisowifi_esp32.ip="$esp32_ip"
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart
+fi
+
+# Only the guest-facing network - wireless.esp32mgmt (the ESP32's own
+# fixed, hidden network) is never touched here.
+if [ -n "$guest_ssid" ]; then
+	uci set wireless.guest.ssid="$guest_ssid"
+	uci commit wireless
+	wifi reload
+fi
+
+json_header
+echo '{"status":"ok"}'

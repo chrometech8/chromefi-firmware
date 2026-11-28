@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs once on first boot (see 99-chromefi-pisowifi's own header comment
+# for how uci-defaults scripts work in general). Wires up the periodic
+# license re-validation script (license-check.sh) into the root crontab,
+# idempotently - re-flashing/re-running uci-defaults should never leave
+# duplicate cron lines behind.
+
+CRON_LINE="0 */6 * * * /etc/pisowifi/license-check.sh"
+CRONTAB_FILE="/etc/crontabs/root"
+
+mkdir -p /etc/crontabs
+touch "$CRONTAB_FILE"
+
+if ! grep -qF "/etc/pisowifi/license-check.sh" "$CRONTAB_FILE"; then
+	echo "$CRON_LINE" >> "$CRONTAB_FILE"
+fi
+
+chmod +x /etc/pisowifi/license-check.sh 2>/dev/null
+
+/etc/init.d/cron enable
+/etc/init.d/cron restart
+
+exit 0

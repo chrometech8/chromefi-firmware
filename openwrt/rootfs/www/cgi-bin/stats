@@ -1,0 +1,33 @@
+#!/bin/sh
+# Admin: dashboard summary cards (active users, earnings, transaction count).
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+now_ts="$(now)"
+# UTC-day boundary - good enough for v1; if the router's tz isn't UTC,
+# "today" here may not match the operator's wall-clock midnight.
+today_start=$(( now_ts - (now_ts % 86400) ))
+
+active_users=0
+for f in "$SESSIONS_DIR"/*; do
+	[ -e "$f" ] || continue
+	read -r expiry _ < "$f"
+	[ $(( expiry - now_ts )) -gt 0 ] && active_users=$((active_users + 1))
+done
+
+today_earnings=0
+total_earnings=0
+transactions=0
+while read -r t_epoch t_source t_mac t_f4 t_f5; do
+	[ -z "$t_epoch" ] && continue
+	transactions=$((transactions + 1))
+	if [ "$t_source" = "coin" ]; then
+		total_earnings=$((total_earnings + t_f4))
+		[ "$t_epoch" -ge "$today_start" ] && today_earnings=$((today_earnings + t_f4))
+	fi
+done < "$TRANSACTIONS_LOG"
+
+json_header
+printf '{"status":"ok","active_users":%s,"today_earnings":%s,"total_earnings":%s,"transactions":%s}\n' \
+	"$active_users" "$today_earnings" "$total_earnings" "$transactions"

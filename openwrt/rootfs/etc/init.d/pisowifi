@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# Loads the pisowifi nftables table after the main firewall is up, and
+# keeps it reloaded if the firewall reloads (fw4 does not touch our
+# separate `inet pisowifi` table, but we re-run after it just in case
+# interfaces changed e.g. after a WAN reconnect).
+
+START=96
+STOP=10
+
+start() {
+	mkdir -p /tmp/pisowifi/sessions
+	/etc/pisowifi/gen-nft.sh
+}
+
+stop() {
+	nft delete table inet pisowifi 2>/dev/null
+}
+
+reload() {
+	/etc/pisowifi/gen-nft.sh
+}

@@ -1,0 +1,70 @@
+/* ChromeFi design tokens. Dark-only (kiosk/router admin UI, no light mode) -
+   same variable names as a token-driven design system so every component
+   below needs zero color-specific code, only `bg-bg`/`text-text`/etc. classes. */
+
+@theme {
+  --color-*: initial;
+  --spacing-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --font-*: initial;
+  --text-*: initial;
+  --color-text: #cbc3dc;
+  --color-text-heading: #f1eef7;
+  --color-bg: #0e0a16;
+  --color-border: #2e2444;
+  --color-code-bg: #1a1428;
+  --color-accent: #8b5cf6;
+  --color-accent-bg: rgba(139, 92, 246, 0.15);
+  --color-accent-border: rgba(139, 92, 246, 0.5);
+  --color-success: #4ade80;
+  --color-success-bg: rgba(74, 222, 128, 0.15);
+  --color-danger: #ef4444;
+  --color-danger-bg: rgba(239, 68, 68, 0.15);
+  --spacing-0: 0px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+  --shadow-sm: rgba(0, 0, 0, 0.3) 0 1px 3px 0, rgba(0, 0, 0, 0.2) 0 1px 2px -1px;
+  --shadow-md: rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
+  --font-sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-heading: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --text-sm: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 32px;
+
+  /* The client portal (src/portal/) is deliberately its own bespoke look,
+     not built from the semantic tokens above (see that dir's own README-
+     style comments) - it uses plain Tailwind palette utilities directly
+     (bg-emerald-400, text-rose-300, etc.) for its own dark navy/cyan
+     aesthetic. --color-*: initial above wipes the ENTIRE default palette
+     namespace, so every one of those classes silently generated no CSS at
+     all (not even an error - the class just has zero effect) until its
+     specific shade was re-added here. Keep this list in sync with
+     whatever shades portal/*.tsx actually references. */
+  --color-white: #fff;
+  --color-black: #000;
+  --color-red-500: #ef4444;
+  --color-green-400: #4ade80;
+  --color-amber-300: #fcd34d;
+  --color-amber-400: #fbbf24;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-rose-300: #fda4af;
+  --color-rose-400: #fb7185;
+  --color-rose-500: #f43f5e;
+  --color-sky-900: #0c4a6e;
+  --color-slate-300: #cbd5e1;
+  --color-slate-400: #94a3b8;
+}
+
+@source inline("bg-text bg-text-heading bg-bg bg-border bg-code-bg bg-accent bg-accent-bg bg-accent-border bg-success bg-success-bg bg-danger bg-danger-bg w-0 w-1 w-2 w-3 w-4 w-6 w-8 rounded-sm rounded-md rounded-lg rounded-full shadow-sm shadow-md font-sans font-heading font-mono text-sm text-md text-lg text-xl");

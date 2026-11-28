@@ -1,0 +1,128 @@
+@import 'tailwindcss';
+@import './design-system/tokens/theme.css';
+
+@layer base {
+  :root {
+    font: 16px/145% var(--font-sans);
+    letter-spacing: 0.18px;
+    color-scheme: dark;
+    color: var(--color-text);
+    background: var(--color-bg);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  #root {
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  body {
+    margin: 0;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--font-heading);
+    font-weight: 500;
+    color: var(--color-text-heading);
+  }
+
+  h1 {
+    font-size: 32px;
+    letter-spacing: -0.8px;
+    margin: 16px 0;
+  }
+
+  h2 {
+    font-size: 20px;
+    line-height: 118%;
+    letter-spacing: -0.2px;
+    margin: 0 0 8px;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    display: inline-flex;
+    border-radius: var(--radius-sm);
+    color: var(--color-text-heading);
+    font-size: 15px;
+    line-height: 135%;
+    padding: 4px 8px;
+    background: var(--color-code-bg);
+  }
+}
+
+/* Client portal "lively" accents - a few small, tasteful looping
+   animations (not used anywhere in the admin dashboard) so the landing
+   page reads as alive rather than a static screenshot. */
+@layer utilities {
+  @keyframes portal-pulse-ring {
+    0%,
+    100% {
+      opacity: 0.55;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.1;
+      transform: scale(1.45);
+    }
+  }
+  @keyframes portal-drift {
+    0%,
+    100% {
+      transform: translate(0, 0);
+    }
+    50% {
+      transform: translate(14px, -12px);
+    }
+  }
+  @keyframes portal-shimmer {
+    0% {
+      transform: translateX(-130%) skewX(-12deg);
+    }
+    100% {
+      transform: translateX(230%) skewX(-12deg);
+    }
+  }
+  .animate-portal-pulse-ring {
+    animation: portal-pulse-ring 2.2s ease-in-out infinite;
+  }
+  .animate-portal-drift-slow {
+    animation: portal-drift 9s ease-in-out infinite;
+  }
+  .animate-portal-drift-slower {
+    animation: portal-drift 13s ease-in-out infinite reverse;
+  }
+  .animate-portal-shimmer {
+    animation: portal-shimmer 2.8s ease-in-out infinite;
+  }
+  @keyframes toast-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20% {
+      transform: translateX(-6px);
+    }
+    40% {
+      transform: translateX(6px);
+    }
+    60% {
+      transform: translateX(-4px);
+    }
+    80% {
+      transform: translateX(4px);
+    }
+  }
+  .animate-toast-shake {
+    animation: toast-shake 0.4s ease-in-out;
+  }
+}

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Called when the customer taps "Done Paying" (or the back arrow) on the
+# "Please Insert Coins" screen. Commits whatever coins were accepted this
+# session into real time/internet access, then releases the coinslot
+# claim and cuts its power immediately - whether or not anything was
+# actually paid, since "I'm done" should always free the slot for the
+# next customer.
+
+. /etc/pisowifi/cgi-common.sh
+require_license_or_fail "This hotspot is temporarily unavailable. Please contact the operator."
+json_header
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+if [ -z "$mac" ]; then
+	echo '{"status":"error","message":"could not resolve MAC for your IP"}'
+	exit 0
+fi
+
+commit_pending_coins "$mac"
+
+# Only release the claim/cut relay power if it's still ours - if it
+# already lapsed and someone else has since claimed the slot, a late/
+# stale "Done Paying" request from this customer shouldn't disrupt them.
+if [ -f "$PENDING_FILE" ]; then
+	read -r pending_mac _ < "$PENDING_FILE"
+	if [ "$pending_mac" = "$mac" ]; then
+		rm -f "$PENDING_FILE" "$RELAY_ACTIVE_FILE"
+	fi
+fi
+
+now_ts="$(now)"
+remaining=0
+session_file="$SESSIONS_DIR/$(sanitize_mac "$mac" | tr ':' '-')"
+if [ -f "$session_file" ]; then
+	read -r expiry _ < "$session_file"
+	remaining=$(( expiry - now_ts ))
+	[ "$remaining" -lt 0 ] && remaining=0
+fi
+
+printf '{"status":"ok","remaining_secs":%s}\n' "$remaining"

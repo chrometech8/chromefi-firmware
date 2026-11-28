@@ -1,0 +1,62 @@
+#!/bin/sh
+# Admin: lists every device currently associated on the LAN (whether or
+# not they've paid), each with its session time remaining (0 if none/
+# expired/never claimed) and live data usage.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+now_ts="$(now)"
+up_tmp="$STATE_DIR/.sessions_up.$$"
+down_tmp="$STATE_DIR/.sessions_down.$$"
+nft_set_bytes upload_bytes > "$up_tmp"
+nft_set_bytes download_bytes > "$down_tmp"
+
+json_header
+printf '{"status":"ok","sessions":['
+
+first=1
+# Only neighbour-table entries that still have a resolved link-layer
+# address are "connected" - FAILED/INCOMPLETE entries have none and mean
+# the device isn't actually reachable right now. A device that's changed
+# IP over time (DHCP lease renewal, sleep/wake) can leave several stale
+# neighbour entries behind for its old addresses, all still carrying the
+# same MAC - dedupe to one row per MAC, preferring a REACHABLE entry
+# (freshly confirmed) over a merely STALE one if both exist.
+ip -4 neigh show dev "$LAN_IFACE" 2>/dev/null | awk '
+	$0 ~ /lladdr/ {
+		ip = $1; state = $NF; mac = ""
+		for (i = 1; i <= NF; i++) if ($i == "lladdr") mac = tolower($(i + 1))
+		if (mac == "") next
+		if (!(mac in seen) || state == "REACHABLE") { best[mac] = ip; seen[mac] = 1 }
+	}
+	END { for (m in best) print best[m], m }
+' | while read -r ip mac; do
+		mac="$(echo "$mac" | tr 'A-Z' 'a-z')"
+		remaining=0
+		mbps=0
+		session_file="$SESSIONS_DIR/$(sanitize_mac "$mac" | tr ':' '-')"
+		if [ -f "$session_file" ]; then
+			read -r expiry total_pesos < "$session_file"
+			remaining=$(( expiry - now_ts ))
+			[ "$remaining" -lt 0 ] && remaining=0
+			set -- $(tier_for_pesos "${total_pesos:-0}")
+			mbps="$3"
+		fi
+
+		up="$(awk -v ip="$ip" '$1==ip {print $2}' "$up_tmp")"
+		down="$(awk -v ip="$ip" '$1==ip {print $2}' "$down_tmp")"
+		[ -z "$up" ] && up=0
+		[ -z "$down" ] && down=0
+
+		blocked=0
+		is_blocked "$mac" && blocked=1
+
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"mac":"%s","ip":"%s","remaining_secs":%s,"upload_bytes":%s,"download_bytes":%s,"mbps":%s,"blocked":%s}' \
+			"$mac" "$ip" "$remaining" "$up" "$down" "${mbps:-0}" "$blocked"
+	done
+
+printf ']}\n'
+rm -f "$up_tmp" "$down_tmp"

@@ -1,0 +1,76 @@
+#!/bin/sh
+# Client-facing: POST {"code":"XXXX-XXXX"}. No admin auth - any connected
+# guest can redeem a voucher for their own MAC, same as paying with coins.
+
+. /etc/pisowifi/cgi-common.sh
+require_license_or_fail "This hotspot is temporarily unavailable. Please contact the operator."
+json_header
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+code="$(echo "$body" | sed -n 's/.*"code" *: *"\([^"]*\)".*/\1/p' | tr 'a-z' 'A-Z')"
+
+if [ -z "$code" ]; then
+	echo '{"status":"error","message":"missing code"}'
+	exit 0
+fi
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+if [ -z "$mac" ]; then
+	echo '{"status":"error","message":"could not resolve MAC for your IP"}'
+	exit 0
+fi
+
+if is_blocked "$mac"; then
+	echo '{"status":"error","message":"blocked"}'
+	exit 0
+fi
+
+now_ts="$(now)"
+match_line=""
+rest_lines=""
+while read -r v_code v_secs v_created v_used v_used_mac; do
+	[ -z "$v_code" ] && continue
+	if [ "$v_code" = "$code" ] && [ -z "$match_line" ]; then
+		match_line="$v_code $v_secs $v_created $v_used $v_used_mac"
+	else
+		rest_lines="$rest_lines$v_code $v_secs $v_created $v_used $v_used_mac
+"
+	fi
+done < "$VOUCHERS_FILE"
+
+if [ -z "$match_line" ]; then
+	echo '{"status":"error","message":"invalid voucher code"}'
+	exit 0
+fi
+
+set -- $match_line
+v_secs="$2"
+v_used="$4"
+if [ "$v_used" != "0" ]; then
+	echo '{"status":"error","message":"voucher already used"}'
+	exit 0
+fi
+
+session_file="$SESSIONS_DIR/$(sanitize_mac "$mac" | tr ':' '-')"
+remaining=0
+existing_pesos=0
+if [ -f "$session_file" ]; then
+	read -r existing_expiry existing_pesos < "$session_file"
+	remaining=$(( existing_expiry - now_ts ))
+	[ "$remaining" -lt 0 ] && remaining=0
+fi
+
+new_total=$(( remaining + v_secs ))
+new_expiry=$(( now_ts + new_total ))
+# Vouchers grant time directly, not pesos - cumulative total (and thus
+# speed tier) carries forward unchanged.
+echo "$new_expiry $existing_pesos" > "$session_file"
+nft delete element inet pisowifi allow "{ $mac }" 2>/dev/null
+nft add element inet pisowifi allow "{ $mac timeout ${new_total}s }"
+apply_tier "$mac" "$existing_pesos" "$existing_pesos" "$new_total"
+
+# Mark the voucher used (rewrite the file with this line updated).
+printf '%s%s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$3" "$now_ts" "$mac" > "$VOUCHERS_FILE"
+echo "$now_ts voucher $mac $code $v_secs" >> "$TRANSACTIONS_LOG"
+
+printf '{"status":"ok","mac":"%s","added_secs":%s,"total_secs":%s}\n' "$mac" "$v_secs" "$new_total"

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Polled by the ESP32 firmware itself every ~2s (not called from any
+# browser) - the one channel the router has to talk back to the ESP32,
+# since the ESP32 never accepts inbound connections. Same access control
+# as credit: only the paired ESP32's own IP, plus the shared secret.
+#
+# Carries two things the vendo owner can change from the admin dashboard
+# without a USB-serial trip: the coin/relay GPIO pins, and whether the
+# relay should be energized right now (the portal's "Insert Coins" tap,
+# via activate-coinslot, is what sets that).
+
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+if [ "$REMOTE_ADDR" != "$ESP32_IP" ]; then
+	echo '{"status":"error","message":"forbidden"}'
+	exit 0
+fi
+
+secret="$(qs_get secret)"
+if [ "$secret" != "$SHARED_SECRET" ]; then
+	echo '{"status":"error","message":"bad secret"}'
+	exit 0
+fi
+
+printf '{"status":"ok","coin_pin":%s,"relay_pin":%s,"relay_active":%s}\n' \
+	"$ESP32_COIN_PIN" "$ESP32_RELAY_PIN" "$(relay_is_active)"

@@ -1,0 +1,23 @@
+# OpenWrt image build
+openwrt/image/output/
+openwrt/image/stock-firmware/
+openwrt/devserver/.state/
+
+# openwrt/frontend (Vite/React)
+openwrt/frontend/node_modules/
+openwrt/frontend/dist/
+
+# ESP32 (PlatformIO)
+esp32/pisowifi_coinslot/.pio/
+# build-firmware.sh packages into <repo-root>/flasher/firmware/ -- in the
+# original chromefi/ layout that's the real Flasher app; here it's just a
+# CI/local scratch landing spot (release-esp32.yml zips it up and uploads
+# it, nothing reads it back from disk afterward).
+/flasher/
+
+# OS/editor cruft
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+*.pyc

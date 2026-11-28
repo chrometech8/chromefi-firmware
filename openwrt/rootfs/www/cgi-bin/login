@@ -1,0 +1,14 @@
+#!/bin/sh
+. /etc/pisowifi/admin-common.sh
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+password="$(echo "$body" | sed -n 's/.*"password" *: *"\([^"]*\)".*/\1/p')"
+
+if [ -n "$password" ] && [ "$(sha256_hex "chromefi:$password")" = "$ADMIN_PASSWORD_HASH" ]; then
+	create_admin_session
+	json_header
+	echo '{"status":"ok"}'
+else
+	json_header
+	echo '{"status":"error","message":"invalid password"}'
+fi

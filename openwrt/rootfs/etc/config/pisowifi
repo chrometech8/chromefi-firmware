@@ -1,0 +1,53 @@
+config pisowifi 'settings'
+	option lan_ifname_override ''
+	option wan_ifname_override ''
+	option rate_seconds_per_peso '3600'
+	option claim_window_secs '90'
+	option esp32_ip '10.0.0.250'
+	option esp32_mac ''
+	option coinslot_enabled '1'
+	# Polled by the ESP32 itself every ~2s (GET /cgi-bin/esp32-poll) -
+	# changing these here takes effect without a USB-serial trip. Defaults
+	# match the VendoLabs coinslot board's own silkscreen (coin=15, relay=2).
+	option esp32_coin_pin '15'
+	option esp32_relay_pin '2'
+	# How long the relay stays energized after "Insert Coins" is tapped on
+	# the portal, or after each accepted coin (which pushes this back out).
+	option relay_active_window_secs '30'
+	option shared_secret 'change-me-before-deploy'
+	option portal_title 'ChromeFi PisoWifi'
+	# Default admin password is "admin" - change it from the dashboard on
+	# first login. Hash is sha256("chromefi:" + password).
+	option admin_password_hash '7e1a88ad0f199c57686b66b03e362bc685f14ca7947119267fec394eec297448'
+	# Device-bound trial + license activation (see /etc/pisowifi/license.sh).
+	# license_status: cached local state - 'trial', 'active', 'expired', or
+	# blank (pre-first-boot only; license_init_trial stamps 'trial' on its
+	# first-ever run and nothing should ever write blank again after that).
+	option license_status ''
+	# The activated CF-key (CF + 12 uppercase alphanumeric chars), blank
+	# until a license is successfully activated.
+	option license_key ''
+	# Unix epoch seconds - when the local 3-day trial clock was first
+	# started for license_trial_device_mac below. Set once by
+	# license_init_trial(), never touched by hand.
+	option license_trial_started_at ''
+	# The router's own LAN MAC the trial above was stamped against (NOT
+	# pisowifi.settings.esp32_mac - that's the separate ESP32 coinslot-board
+	# pairing field). If this image is ever moved to different hardware,
+	# the mismatch makes a fresh trial start for the new machine.
+	option license_trial_device_mac ''
+	# sha256 seal over started_at+device_mac+a fixed salt baked into
+	# license.sh - lets license_init_trial() detect a hand-edited
+	# started_at/device_mac via UCI/LuCI and re-stamp a fresh trial instead
+	# of honoring the tampered value. This is a SOFT DETERRENT ONLY: the
+	# salt lives in this project's own (open) firmware source, so anyone
+	# who reads it can recompute a valid seal for any values they like -
+	# it only stops casual tampering via the config UI, not a determined
+	# attacker.
+	option license_trial_seal ''
+	# Production: set to https://<your-aws-host>/api/licenses
+	option license_server_url 'http://localhost:8010/api/licenses'
+	# Unix epoch seconds of the last successful activate/validate call
+	# against license_server_url - bookkeeping for the admin UI and for
+	# license-check.sh's own periodic re-validation.
+	option license_last_checked_at ''

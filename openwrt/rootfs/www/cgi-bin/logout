@@ -1,0 +1,5 @@
+#!/bin/sh
+. /etc/pisowifi/admin-common.sh
+destroy_admin_session
+json_header
+echo '{"status":"ok"}'

@@ -1,0 +1,130 @@
+#!/bin/sh
+# Builds a standalone nftables table for pisowifi and loads it.
+# Kept out of `inet fw4` on purpose: fw4 regenerates that table on every
+# `/etc/init.d/firewall reload`, which would wipe our rules and the
+# timeout-based allow set along with it.
+
+. /etc/pisowifi/config.sh
+
+WAN_IFACE="$(uci -q get pisowifi.settings.wan_ifname_override)"
+[ -z "$WAN_IFACE" ] && WAN_IFACE="$(uci -q get network.wan.device)"
+[ -z "$WAN_IFACE" ] && WAN_IFACE="$(ip route show default | awk '{print $5; exit}')"
+
+RULES_FILE="$STATE_DIR/pisowifi.nft"
+
+cat > "$RULES_FILE" <<EOF
+table inet pisowifi {}
+delete table inet pisowifi
+
+table inet pisowifi {
+	set allow {
+		type ether_addr
+		flags timeout
+	}
+
+	# Admin-blocked MACs (Sessions page "Block") - no timeout flag, these
+	# stay until explicitly unblocked. Re-seeded from BLOCKED_FILE below on
+	# every table rebuild, same as the allow set's sessions are.
+	set blocked {
+		type ether_addr
+	}
+
+	# Per-client live data usage, keyed by LAN IP (not MAC: the forwarded
+	# WAN->LAN leg sees the upstream router's MAC, not the client's, so IP
+	# is the only address stable in both directions). Dynamic sets
+	# auto-create an element with its own counter the first time an IP is
+	# seen. Read by the admin Sessions page via \`nft list set ...\`. Reset
+	# whenever this table gets regenerated (WAN reconnect, service reload,
+	# a rate edit) - a live reading, not a persistent historical counter.
+	set upload_bytes {
+		type ipv4_addr
+		flags dynamic
+		size 1024
+	}
+	set download_bytes {
+		type ipv4_addr
+		flags dynamic
+		size 1024
+	}
+
+EOF
+
+# One membership set per configured rate tier (admin: WiFi Rates page) - a
+# client's IP lives in exactly one of these at a time, matching the
+# richest tier their cumulative coins have reached so far this session
+# (tier_for_pesos() in config.sh). Each client gets its OWN independent
+# speed cap via a `meter` (a per-key rate limiter nft creates on demand),
+# not a cap shared by everyone in the tier.
+while read -r amount _minutes _mbps; do
+	[ -z "$amount" ] && continue
+	cat >> "$RULES_FILE" <<EOF
+	set tier_$amount {
+		type ipv4_addr
+		flags dynamic,timeout
+		size 1024
+	}
+EOF
+done < "$RATES_FILE"
+
+cat >> "$RULES_FILE" <<EOF
+	chain prerouting {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		iifname "$LAN_IFACE" ether saddr @allow counter accept
+		iifname "$LAN_IFACE" tcp dport 80 counter redirect to :$PORTAL_PORT
+	}
+
+	chain forward {
+		type filter hook forward priority filter - 5; policy accept;
+		iifname "$LAN_IFACE" ether saddr @blocked counter reject
+		iifname "$LAN_IFACE" oifname "$WAN_IFACE" update @upload_bytes { ip saddr counter }
+		iifname "$WAN_IFACE" oifname "$LAN_IFACE" update @download_bytes { ip daddr counter }
+EOF
+
+while read -r amount _minutes mbps; do
+	[ -z "$amount" ] && continue
+	kbytes=$(( mbps * 1000 / 8 ))
+	[ "$kbytes" -lt 1 ] && kbytes=1
+	cat >> "$RULES_FILE" <<EOF
+		iifname "$LAN_IFACE" oifname "$WAN_IFACE" ip saddr @tier_$amount meter up_$amount { ip saddr limit rate over ${kbytes}kbytes/second } drop
+		iifname "$WAN_IFACE" oifname "$LAN_IFACE" ip daddr @tier_$amount meter down_$amount { ip daddr limit rate over ${kbytes}kbytes/second } drop
+EOF
+done < "$RATES_FILE"
+
+cat >> "$RULES_FILE" <<EOF
+		iifname "$LAN_IFACE" ether saddr @allow counter accept
+		iifname "$LAN_IFACE" oifname "$WAN_IFACE" counter reject
+	}
+}
+EOF
+
+nft -f "$RULES_FILE" || exit 1
+
+# Blocking is persistent admin policy, not session state - re-seed it
+# every time the table gets rebuilt, same reasoning as the session
+# re-admit loop below.
+while read -r mac; do
+	[ -z "$mac" ] && continue
+	nft add element inet pisowifi blocked "{ $mac }" 2>/dev/null
+done < "$BLOCKED_FILE"
+
+# Table regeneration wipes the allow set, byte counters and tier
+# memberships along with it (see note above) - without this, any WAN
+# reconnect or rate-table edit would silently cut off everyone who was
+# already paying. Re-admit every still-valid session immediately after
+# the reload.
+now_ts="$(now)"
+for f in "$SESSIONS_DIR"/*; do
+	[ -e "$f" ] || continue
+	read -r expiry total_pesos < "$f"
+	remaining=$(( expiry - now_ts ))
+	[ "$remaining" -le 0 ] && continue
+
+	mac="$(basename "$f" | tr '-' ':')"
+	ip="$(ip_for_mac "$mac")"
+
+	nft add element inet pisowifi allow "{ $mac timeout ${remaining}s }" 2>/dev/null
+	[ -z "$ip" ] && continue
+	set -- $(tier_for_pesos "${total_pesos:-0}")
+	tier_amount="$1"
+	[ "$tier_amount" != "0" ] && nft add element inet pisowifi "tier_$tier_amount" "{ $ip timeout ${remaining}s }" 2>/dev/null
+done

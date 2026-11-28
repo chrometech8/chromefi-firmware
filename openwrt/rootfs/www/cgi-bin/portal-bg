@@ -1,0 +1,17 @@
+#!/bin/sh
+# Serves the vendo-owner-uploaded portal background image, if any. Public
+# (no admin auth) - the portal itself fetches this once it already knows
+# (via cgi-bin/status's portal_bg flag) that an image is set.
+. /etc/pisowifi/cgi-common.sh
+
+if [ -s "$PORTAL_BG_FILE" ]; then
+	printf 'Content-Type: image/jpeg\r\n'
+	printf 'Cache-Control: public, max-age=31536000, immutable\r\n'
+	printf '\r\n'
+	cat "$PORTAL_BG_FILE"
+else
+	printf 'Status: 404 Not Found\r\n'
+	printf 'Content-Type: text/plain\r\n'
+	printf '\r\n'
+	printf 'no background set\n'
+fi

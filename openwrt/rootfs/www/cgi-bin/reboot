@@ -1,0 +1,10 @@
+#!/bin/sh
+# Admin: reboots the router. Responds first, then reboots after a short
+# delay so the HTTP response actually makes it back to the browser.
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+json_header
+echo '{"status":"ok","message":"rebooting"}'
+
+(sleep 2 && reboot) &

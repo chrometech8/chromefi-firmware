@@ -1,0 +1,60 @@
+#!/bin/sh
+# Called when the customer taps "Insert Coins" on the portal page (not
+# automatic like claim - the coin acceptor's relay is normally unpowered,
+# so this is the only thing that turns it on). Claims the pending-payment
+# slot the same way claim does, and tells the ESP32 (which polls
+# esp32-poll) to energize the relay for a window.
+#
+# There's only one physical coinslot, so only one customer can hold this
+# claim at a time - a different customer tapping this while someone
+# else's claim is still valid gets rejected instead of silently stealing
+# the slot out from under them mid-payment.
+
+. /etc/pisowifi/cgi-common.sh
+require_license_or_fail "This hotspot is temporarily unavailable. Please contact the operator."
+json_header
+
+if [ "$COINSLOT_ENABLED" != "1" ]; then
+	echo '{"status":"error","message":"coinslot disabled"}'
+	exit 0
+fi
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+if [ -z "$mac" ]; then
+	echo '{"status":"error","message":"could not resolve MAC for your IP"}'
+	exit 0
+fi
+
+if is_blocked "$mac"; then
+	echo '{"status":"error","message":"blocked"}'
+	exit 0
+fi
+
+now_ts="$(now)"
+if [ -f "$PENDING_FILE" ]; then
+	read -r pending_mac pending_expiry < "$PENDING_FILE"
+	if [ "$pending_mac" != "$mac" ]; then
+		# Only actually reject this tap if the OTHER mac's relay is truly
+		# energized right now - an unexpired claim by itself just means
+		# someone's browser loaded the portal at some point in the last
+		# CLAIM_WINDOW_SECS (claim() does that on every page load, for
+		# coin-attribution purposes only), not that they're mid-payment.
+		# Without this check, any other connected phone merely opening the
+		# portal could lock this customer out of Insert Coins for up to
+		# CLAIM_WINDOW_SECS even though nobody was ever really paying.
+		if [ "$pending_expiry" -gt "$now_ts" ] && [ "$(relay_is_active)" = "1" ]; then
+			echo '{"status":"error","message":"coinslot_busy"}'
+			exit 0
+		fi
+		# The previous customer's claim lapsed (or their relay window
+		# already ended) without them tapping "Done Paying" - commit
+		# whatever they'd already paid before handing the slot to someone
+		# new, rather than silently losing real money.
+		commit_pending_coins "$pending_mac"
+	fi
+fi
+
+echo "$mac $(( now_ts + CLAIM_WINDOW_SECS ))" > "$PENDING_FILE"
+activate_relay
+
+printf '{"status":"ok","mac":"%s","active_secs":%s}\n' "$mac" "$RELAY_ACTIVE_WINDOW_SECS"

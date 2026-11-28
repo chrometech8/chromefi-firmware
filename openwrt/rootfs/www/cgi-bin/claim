@@ -1,0 +1,29 @@
+#!/bin/sh
+# Called by the portal page JS as soon as it loads. Since there is one
+# physical coin slot, "whoever's browser just loaded the portal" is
+# assumed to be the person about to pay - this claims that slot for them
+# for a short window so a credited coin knows which MAC to unlock.
+
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+if [ -z "$mac" ]; then
+	echo '{"status":"error","message":"could not resolve MAC for your IP"}'
+	exit 0
+fi
+
+now_ts="$(now)"
+if [ -f "$PENDING_FILE" ]; then
+	read -r pending_mac pending_expiry < "$PENDING_FILE"
+	if [ "$pending_mac" != "$mac" ] && [ "$pending_expiry" -gt "$now_ts" ]; then
+		# Someone else is actively paying - a bystander's browser merely
+		# loading the portal (this runs unconditionally on page load)
+		# must not steal their claim out from under them.
+		printf '{"status":"ok","mac":"%s","claim_window_secs":%s}\n' "$pending_mac" "$CLAIM_WINDOW_SECS"
+		exit 0
+	fi
+fi
+
+echo "$mac $(( now_ts + CLAIM_WINDOW_SECS ))" > "$PENDING_FILE"
+printf '{"status":"ok","mac":"%s","claim_window_secs":%s}\n' "$mac" "$CLAIM_WINDOW_SECS"

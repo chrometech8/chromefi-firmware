@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Stand-in for OpenWrt's `uci` CLI, just enough for the pisowifi scripts:
+get/set/delete/commit on named sections. Backed by flat JSON files in
+UCI_DEV_STATE instead of real /etc/config/* uci syntax - our scripts never
+read those files directly, only through this command, so the on-disk
+format here is an implementation detail. The `pisowifi` config seeds its
+defaults from the real rootfs/etc/config/pisowifi file (UCI_SEED_PISOWIFI)
+so dev and production start from the same values.
+"""
+import json
+import os
+import re
+import sys
+
+STATE_DIR = os.environ.get("UCI_DEV_STATE", os.path.expanduser("~/.chromefi-uci-dev"))
+SEED_FILE = os.environ.get("UCI_SEED_PISOWIFI")
+
+
+def path_for(cfg):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    return os.path.join(STATE_DIR, cfg + ".json")
+
+
+def load(cfg):
+    p = path_for(cfg)
+    if os.path.isfile(p):
+        with open(p) as f:
+            return json.load(f)
+
+    data = {}
+    if cfg == "pisowifi" and SEED_FILE and os.path.isfile(SEED_FILE):
+        section = {"_type": "pisowifi"}
+        with open(SEED_FILE) as f:
+            for line in f:
+                m = re.match(r"\s*option\s+(\S+)\s+'([^']*)'", line)
+                if m:
+                    section[m.group(1)] = m.group(2)
+        data["settings"] = section
+    save(cfg, data)
+    return data
+
+
+def save(cfg, data):
+    with open(path_for(cfg), "w") as f:
+        json.dump(data, f)
+
+
+def split_path(p):
+    parts = p.split(".", 2)
+    return (parts + [None, None, None])[:3]
+
+
+def main():
+    args = sys.argv[1:]
+    quiet = False
+    if args and args[0] == "-q":
+        quiet = True
+        args = args[1:]
+    if not args:
+        sys.exit(1)
+
+    cmd, rest = args[0], args[1:]
+
+    if cmd == "get" and rest:
+        cfg, sec, opt = split_path(rest[0])
+        data = load(cfg)
+        section = data.get(sec)
+        if section is None:
+            if not quiet:
+                print("uci: Entry not found", file=sys.stderr)
+            sys.exit(1)
+        if opt is None:
+            print(section.get("_type", ""))
+        elif opt in section:
+            print(section[opt])
+        else:
+            sys.exit(1)
+        return
+
+    if cmd == "set" and rest:
+        path, _, value = rest[0].partition("=")
+        cfg, sec, opt = split_path(path)
+        data = load(cfg)
+        section = data.setdefault(sec, {"_type": cfg})
+        if opt is None:
+            section["_type"] = value
+        else:
+            section[opt] = value
+        save(cfg, data)
+        return
+
+    if cmd == "delete" and rest:
+        cfg, sec, opt = split_path(rest[0])
+        data = load(cfg)
+        if opt is None:
+            data.pop(sec, None)
+        else:
+            data.get(sec, {}).pop(opt, None)
+        save(cfg, data)
+        return
+
+    if cmd == "commit":
+        return
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

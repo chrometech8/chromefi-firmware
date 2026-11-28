@@ -1,0 +1,40 @@
+#!/bin/sh
+# Saves a vendo-owner-uploaded background image for the client portal's
+# landing page header band. The body IS the image (raw bytes, not JSON/
+# base64) - the admin page resizes/compresses it client-side via canvas
+# and POSTs the resulting Blob directly, so this is just a stream copy.
+# (An earlier version accepted a base64 JSON payload decoded with awk,
+# since this image has no base64 applet at all - that took well over a
+# minute and still corrupted a 220KB image. Raw bytes sidestep the
+# problem entirely: no decoding step, so no router-side CPU cost.)
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+content_length="${CONTENT_LENGTH:-0}"
+case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
+MAX_BODY_BYTES=2097152
+[ "$content_length" -le 0 ] && fail "no image provided"
+[ "$content_length" -gt "$MAX_BODY_BYTES" ] && fail "image too large (max 2MB)"
+
+mkdir -p "$DATA_DIR"
+if ! head -c "$content_length" > "$PORTAL_BG_FILE.tmp" || [ ! -s "$PORTAL_BG_FILE.tmp" ]; then
+	rm -f "$PORTAL_BG_FILE.tmp"
+	fail "could not read image"
+fi
+mv "$PORTAL_BG_FILE.tmp" "$PORTAL_BG_FILE"
+
+cur_v="$(uci -q get pisowifi.settings.portal_bg_v)"
+case "$cur_v" in ''|*[!0-9]*) cur_v=0 ;; esac
+new_v=$(( cur_v + 1 ))
+uci set pisowifi.settings.portal_bg_v="$new_v"
+uci commit pisowifi
+
+json_header
+printf '{"status":"ok","portal_bg_v":%s}\n' "$new_v"

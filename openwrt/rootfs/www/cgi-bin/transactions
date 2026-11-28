@@ -1,0 +1,24 @@
+#!/bin/sh
+# Admin: recent transactions, newest first, capped to the last 100 lines.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+json_header
+printf '{"status":"ok","transactions":['
+
+first=1
+tail -n 100 "$TRANSACTIONS_LOG" | awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}' | while read -r t_epoch t_source t_mac t_f4 t_f5; do
+	[ -z "$t_epoch" ] && continue
+	[ "$first" -eq 0 ] && printf ','
+	first=0
+	if [ "$t_source" = "coin" ]; then
+		printf '{"epoch":%s,"source":"coin","mac":"%s","pesos":%s,"added_secs":%s}' \
+			"$t_epoch" "$t_mac" "$t_f4" "${t_f5:-0}"
+	else
+		printf '{"epoch":%s,"source":"voucher","mac":"%s","code":"%s","added_secs":%s}' \
+			"$t_epoch" "$t_mac" "$t_f4" "$t_f5"
+	fi
+done
+
+printf ']}\n'

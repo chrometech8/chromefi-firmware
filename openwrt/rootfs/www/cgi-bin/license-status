@@ -1,0 +1,34 @@
+#!/bin/sh
+# Admin: current trial/license state for the System page's License
+# Activation card. Re-checks with ChromeFi Manager first (short timeout,
+# a no-op if there's no license_key set or WAN is down) so a revoke/
+# suspend/expiry made on the server shows up here the moment the admin
+# loads this page, instead of waiting for the next periodic cron check
+# (license-check.sh, every 6h) to notice it.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+license_remote_check 5
+
+state="$(license_state)"
+days_left="$(license_days_left)"
+device_mac="$(get_device_mac)"
+
+license_key="$(uci -q get pisowifi.settings.license_key)"
+masked_key=""
+if [ -n "$license_key" ]; then
+	last4="$(echo "$license_key" | sed 's/.*\(....\)$/\1/')"
+	masked_key="••••$last4"
+fi
+
+last_checked="$(uci -q get pisowifi.settings.license_last_checked_at)"
+if [ -n "$last_checked" ]; then
+	last_checked_json="$last_checked"
+else
+	last_checked_json="null"
+fi
+
+json_header
+printf '{"status":"ok","state":"%s","days_left":%s,"license_key":"%s","device_mac":"%s","last_checked_at":%s}\n' \
+	"$state" "$days_left" "$masked_key" "$device_mac" "$last_checked_json"

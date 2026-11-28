@@ -1,0 +1,75 @@
+#!/bin/sh
+# Admin: GET lists vouchers as JSON. POST {"action":"generate","seconds":N,
+# "count":N} creates N new codes; {"action":"revoke","code":"XXXX-XXXX"}
+# deletes an unused one.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+gen_code() {
+	raw="$(head -c 8 /dev/urandom | sha256sum | awk '{print toupper(substr($1,1,8))}')"
+	echo "${raw%????}-${raw#????}"
+}
+
+list_json() {
+	json_header
+	printf '{"status":"ok","vouchers":['
+	first=1
+	while read -r v_code v_secs v_created v_used v_used_mac; do
+		[ -z "$v_code" ] && continue
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"code":"%s","seconds":%s,"created":%s,"used":%s,"used_mac":"%s"}' \
+			"$v_code" "$v_secs" "$v_created" "$v_used" "$v_used_mac"
+	done < "$VOUCHERS_FILE"
+	printf ']}\n'
+}
+
+if [ "$REQUEST_METHOD" = "GET" ]; then
+	list_json
+	exit 0
+fi
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+action="$(echo "$body" | sed -n 's/.*"action" *: *"\([^"]*\)".*/\1/p')"
+
+if [ "$action" = "generate" ]; then
+	require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+	seconds="$(echo "$body" | sed -n 's/.*"seconds" *: *\([0-9][0-9]*\).*/\1/p')"
+	count="$(echo "$body" | sed -n 's/.*"count" *: *\([0-9][0-9]*\).*/\1/p')"
+	[ -z "$seconds" ] || [ "$seconds" -le 0 ] && { json_header; echo '{"status":"error","message":"seconds must be positive"}'; exit 0; }
+	[ -z "$count" ] && count=1
+	[ "$count" -gt 50 ] && count=50
+
+	now_ts="$(now)"
+	new_codes=""
+	i=0
+	while [ "$i" -lt "$count" ]; do
+		code="$(gen_code)"
+		while grep -q "^$code " "$VOUCHERS_FILE"; do code="$(gen_code)"; done
+		echo "$code $seconds $now_ts 0 -" >> "$VOUCHERS_FILE"
+		new_codes="$new_codes,\"$code\""
+		i=$((i + 1))
+	done
+
+	json_header
+	printf '{"status":"ok","codes":[%s]}\n' "${new_codes#,}"
+	exit 0
+fi
+
+if [ "$action" = "revoke" ]; then
+	require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+	code="$(echo "$body" | sed -n 's/.*"code" *: *"\([^"]*\)".*/\1/p' | tr 'a-z' 'A-Z')"
+	if ! grep -q "^$code .* 0 -$" "$VOUCHERS_FILE"; then
+		json_header
+		echo '{"status":"error","message":"voucher not found or already used"}'
+		exit 0
+	fi
+	grep -v "^$code " "$VOUCHERS_FILE" > "$VOUCHERS_FILE.tmp" && mv "$VOUCHERS_FILE.tmp" "$VOUCHERS_FILE"
+	json_header
+	echo '{"status":"ok"}'
+	exit 0
+fi
+
+json_header
+echo '{"status":"error","message":"unknown action"}'

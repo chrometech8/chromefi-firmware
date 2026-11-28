@@ -1,0 +1,15 @@
+#!/bin/sh
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+rm -f "$PORTAL_BG_FILE"
+
+cur_v="$(uci -q get pisowifi.settings.portal_bg_v)"
+case "$cur_v" in ''|*[!0-9]*) cur_v=0 ;; esac
+new_v=$(( cur_v + 1 ))
+uci set pisowifi.settings.portal_bg_v="$new_v"
+uci commit pisowifi
+
+json_header
+printf '{"status":"ok"}\n'

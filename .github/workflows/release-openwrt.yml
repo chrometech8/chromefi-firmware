@@ -1,0 +1,81 @@
+name: release-openwrt
+
+# Manual only -- a router firmware release affects physical devices in the
+# field, not just a web app redeploy, so publishing a new version is a
+# deliberate action, not automatic on every commit to rootfs/frontend.
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Why are we releasing a new router image?"
+        required: true
+        type: string
+
+permissions:
+  contents: write # needed to commit build-image.sh's own VERSION bump back
+
+concurrency:
+  group: release-openwrt
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: openwrt/frontend/package-lock.json
+
+      - name: Build router admin/client frontend
+        working-directory: openwrt/frontend
+        run: |
+          npm ci
+          npm run build
+
+      # OpenWrt's Image Builder (what build-image.sh uses) only repacks
+      # prebuilt .ipk packages -- it never compiles C, so this is a much
+      # lighter prerequisite list than a full OpenWrt source build needs.
+      - name: Install Image Builder prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev gawk git gettext zlib1g-dev unzip python3 python3-pip file wget fakeroot zstd
+
+      - name: Build the sysupgrade .bin (auto-bumps VERSION on success)
+        id: build
+        working-directory: openwrt/image
+        run: |
+          version_before="$(cat VERSION)"
+          ./build-image.sh
+          echo "version=${version_before}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to ChromeFi Manager
+        env:
+          INGEST_URL: https://chromefi.chrome-technology.com/api/downloads/ingest/
+          INGEST_TOKEN: ${{ secrets.FIRMWARE_CI_INGEST_TOKEN }}
+        run: |
+          version="${{ steps.build.outputs.version }}"
+          file="openwrt/image/output/chromefi-ew71-v${version}-sysupgrade.bin"
+          if [ ! -f "$file" ]; then
+            echo "Expected build output not found: $file" >&2
+            exit 1
+          fi
+          curl -fsS -X POST "${INGEST_URL}" \
+            -H "X-Firmware-Ingest-Token: ${INGEST_TOKEN}" \
+            -F "device_model=comfast_ew71" \
+            -F "version=${version}" \
+            -F "notes=Built by GitHub Actions (chrometech8/chromefi-firmware) from commit ${GITHUB_SHA}" \
+            -F "file=@${file};filename=chromefi-ew71-v${version}-sysupgrade.bin"
+
+      - name: Commit the bumped VERSION
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add openwrt/image/VERSION
+          git commit -m "Release chromefi-ew71 firmware v${{ steps.build.outputs.version }} [skip ci]"
+          git push

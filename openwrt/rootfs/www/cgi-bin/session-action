@@ -1,0 +1,39 @@
+#!/bin/sh
+# Admin: POST {"action":"end"|"block"|"unblock","mac":"aa:bb:cc:dd:ee:ff"}
+# Acts on a specific device from the Sessions page.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+action="$(echo "$body" | sed -n 's/.*"action" *: *"\([^"]*\)".*/\1/p')"
+mac="$(echo "$body" | sed -n 's/.*"mac" *: *"\([^"]*\)".*/\1/p' | tr 'A-Z' 'a-z')"
+
+case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*)
+		json_header
+		echo '{"status":"error","message":"invalid or missing mac"}'
+		exit 0
+		;;
+esac
+
+case "$action" in
+	end)
+		end_session "$mac"
+		;;
+	block)
+		block_mac "$mac"
+		;;
+	unblock)
+		unblock_mac "$mac"
+		;;
+	*)
+		json_header
+		echo '{"status":"error","message":"unknown action"}'
+		exit 0
+		;;
+esac
+
+json_header
+echo '{"status":"ok"}'

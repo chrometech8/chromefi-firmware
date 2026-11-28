@@ -1,0 +1,79 @@
+#!/bin/sh
+# Called only by the ESP32 coin controller: ?amount=<pesos>&secret=<shared_secret>
+# Reachable on the LAN like every other endpoint here, so REMOTE_ADDR is
+# checked against the ESP32's reserved IP plus the shared secret below -
+# that's the actual access control, not network topology.
+#
+# Only records the coin as pending and logs it as earned - it does NOT
+# grant session time or internet access. That only happens when the
+# customer taps "Done Paying" on the portal (see cgi-bin/done-paying),
+# which commits everything accepted here in one batch. Money already
+# physically accepted is real regardless of whether they ever confirm,
+# so the transaction log still gets written immediately here.
+
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+if [ "$REMOTE_ADDR" != "$ESP32_IP" ]; then
+	echo '{"status":"error","message":"forbidden"}'
+	exit 0
+fi
+
+if [ "$COINSLOT_ENABLED" != "1" ]; then
+	echo '{"status":"error","message":"coinslot disabled by admin"}'
+	exit 0
+fi
+
+secret="$(qs_get secret)"
+if [ "$secret" != "$SHARED_SECRET" ]; then
+	echo '{"status":"error","message":"bad secret"}'
+	exit 0
+fi
+
+amount="$(qs_get amount)"
+case "$amount" in
+	''|*[!0-9]*)
+		echo '{"status":"error","message":"amount must be a positive integer"}'
+		exit 0
+		;;
+esac
+
+if [ ! -f "$PENDING_FILE" ]; then
+	echo '{"status":"error","message":"no pending claim - coin not credited"}'
+	exit 0
+fi
+
+read -r mac pending_expiry < "$PENDING_FILE"
+now_ts="$(now)"
+if [ "$pending_expiry" -le "$now_ts" ]; then
+	rm -f "$PENDING_FILE"
+	echo '{"status":"error","message":"claim window expired - coin not credited"}'
+	exit 0
+fi
+
+if is_blocked "$mac"; then
+	echo '{"status":"error","message":"blocked"}'
+	exit 0
+fi
+
+echo "$amount" >> "$PENDING_COINS_FILE"
+
+# Logged for the admin dashboard's transaction history immediately - this
+# coin's value is a fact the moment it's accepted, independent of whether
+# the customer ever taps "Done Paying" to actually apply it.
+exact_minutes="$(minutes_for_amount "$amount")"
+if [ "$exact_minutes" -gt 0 ]; then
+	added=$(( exact_minutes * 60 ))
+else
+	added=$(( amount * RATE_SECONDS_PER_PESO ))
+fi
+echo "$now_ts coin $mac $amount $added" >> "$TRANSACTIONS_LOG"
+
+# Refresh (not delete) the claim: more coins may be coming in the same
+# sitting, and deleting it here would reject every coin after the first
+# with "no pending claim" even though the relay stays energized waiting
+# for exactly that.
+echo "$mac $(( now_ts + CLAIM_WINDOW_SECS ))" > "$PENDING_FILE"
+activate_relay # more coins may be coming - don't cut power mid-payment
+
+printf '{"status":"ok","mac":"%s","amount":%s}\n' "$mac" "$amount"

@@ -1,0 +1,71 @@
+#!/bin/sh
+# Polled every couple seconds by the portal page to show remaining time
+# and to detect "coin credited -> you're online now".
+
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+mac="$(mac_for_ip "$REMOTE_ADDR")"
+now_ts="$(now)"
+remaining=0
+pending=0
+coinslot_busy=0
+mbps=0
+blocked=0
+paused=0
+paused_remaining=0
+
+if [ -n "$mac" ]; then
+	is_blocked "$mac" && blocked=1
+	session_file="$SESSIONS_DIR/$(sanitize_mac "$mac" | tr ':' '-')"
+	if [ -f "$session_file" ]; then
+		read -r expiry total_pesos < "$session_file"
+		remaining=$(( expiry - now_ts ))
+		[ "$remaining" -lt 0 ] && remaining=0
+		set -- $(tier_for_pesos "${total_pesos:-0}")
+		mbps="$3"
+	fi
+
+	set -- $(paused_read "$mac")
+	paused_remaining="$1"
+	[ "$paused_remaining" -gt 0 ] && paused=1
+
+	if [ -f "$PENDING_FILE" ]; then
+		read -r pending_mac pending_expiry < "$PENDING_FILE"
+		if [ "$pending_expiry" -gt "$now_ts" ]; then
+			if [ "$pending_mac" = "$mac" ]; then
+				pending=1
+			elif [ "$(relay_is_active)" = "1" ]; then
+				# Someone else is ACTUALLY mid-payment right now (the relay
+				# is really energized for them), not just a claim that
+				# exists because their browser merely loaded this page at
+				# some point in the last CLAIM_WINDOW_SECS (claim() runs on
+				# every page load, for attribution purposes only) - only
+				# the former should block this bystander's own Insert
+				# Coins button and show "someone else is paying".
+				coinslot_busy=1
+			fi
+		fi
+	fi
+fi
+
+coinslot_online=0
+if [ "$COINSLOT_ENABLED" = "1" ]; then
+	ping -c1 -W1 -q "$ESP32_IP" >/dev/null 2>&1 && coinslot_online=1
+fi
+
+internet_online=0
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && internet_online=1
+
+coin_count=0
+coin_pesos=0
+if [ -s "$PENDING_COINS_FILE" ]; then
+	coin_count="$(wc -l < "$PENDING_COINS_FILE" | tr -d ' ')"
+	coin_pesos="$(awk '{s += $1} END { print s + 0 }' "$PENDING_COINS_FILE")"
+fi
+
+portal_bg=0
+[ -s "$PORTAL_BG_FILE" ] && portal_bg=1
+
+printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s}\n' \
+	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$(relay_is_active)" "$(relay_remaining_secs)" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}"

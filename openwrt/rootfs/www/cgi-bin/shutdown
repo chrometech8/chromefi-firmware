@@ -1,0 +1,12 @@
+#!/bin/sh
+# Admin: powers off the router. Responds first, then shuts down after a
+# short delay so the HTTP response actually makes it back to the browser.
+# Unlike reboot, this does NOT bring the device back online by itself -
+# someone has to physically power-cycle it afterwards.
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+json_header
+echo '{"status":"ok","message":"shutting down"}'
+
+(sleep 2 && poweroff) &

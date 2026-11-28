@@ -1,0 +1,246 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Card, CopyButton, Text, TextField } from '@ds'
+import { applyAdminTheme, THEMES, type ThemeId } from '../../themes.ts'
+import { ApiError } from '../../api.ts'
+import { getSettings, removePortalBg, saveSettings, uploadPortalBg } from '../api.ts'
+
+// Downscales/recompresses client-side before upload so a vendo owner's
+// phone photo (easily 4000px, several MB) stays well under
+// upload-portal-bg's MAX_BODY_BYTES - sent as a raw Blob (not base64),
+// since the router has no base64 decoder available.
+function resizeImageFile(file: File, maxDim = 1200, quality = 0.82): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Could not read file'))
+    reader.onload = () => {
+      const img = new Image()
+      img.onerror = () => reject(new Error('Could not decode image'))
+      img.onload = () => {
+        let { width, height } = img
+        if (width > maxDim || height > maxDim) {
+          const scale = maxDim / Math.max(width, height)
+          width = Math.round(width * scale)
+          height = Math.round(height * scale)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          reject(new Error('Canvas unsupported'))
+          return
+        }
+        ctx.drawImage(img, 0, 0, width, height)
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not encode image'))), 'image/jpeg', quality)
+      }
+      img.src = reader.result as string
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+export function SettingsPage() {
+  const [minutesPerPeso, setMinutesPerPeso] = useState('')
+  const [portalTitle, setPortalTitle] = useState('')
+  const [sharedSecret, setSharedSecret] = useState('')
+  const [guestSsid, setGuestSsid] = useState('')
+  const [theme, setTheme] = useState<ThemeId>('cyan')
+  const [themeBusy, setThemeBusy] = useState(false)
+  const [portalBg, setPortalBg] = useState(false)
+  const [portalBgV, setPortalBgV] = useState(0)
+  const [bgBusy, setBgBusy] = useState(false)
+  const [bgError, setBgError] = useState<string | undefined>(undefined)
+  const bgFileInputRef = useRef<HTMLInputElement>(null)
+  const [message, setMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    getSettings().then((s) => {
+      setMinutesPerPeso(String(s.minutes_per_peso))
+      setPortalTitle(s.portal_title)
+      setSharedSecret(s.shared_secret)
+      setGuestSsid(s.guest_ssid)
+      setTheme((s.theme as ThemeId) || 'cyan')
+      setPortalBg(!!s.portal_bg)
+      setPortalBgV(s.portal_bg_v)
+    })
+  }, [])
+
+  async function handleBgFile(file: File) {
+    setBgError(undefined)
+    setBgBusy(true)
+    try {
+      const blob = await resizeImageFile(file)
+      const res = await uploadPortalBg(blob)
+      setPortalBg(true)
+      setPortalBgV(res.portal_bg_v)
+    } catch (err) {
+      setBgError(err instanceof ApiError || err instanceof Error ? err.message : 'Upload failed')
+    } finally {
+      setBgBusy(false)
+    }
+  }
+
+  async function handleRemoveBg() {
+    setBgBusy(true)
+    setBgError(undefined)
+    try {
+      await removePortalBg()
+      setPortalBg(false)
+    } catch (err) {
+      setBgError(err instanceof ApiError ? err.message : 'Remove failed')
+    } finally {
+      setBgBusy(false)
+    }
+  }
+
+  async function handleThemeSelect(id: ThemeId) {
+    const previous = theme
+    setTheme(id)
+    applyAdminTheme(THEMES.find((t) => t.id === id) ?? THEMES[0])
+    setThemeBusy(true)
+    try {
+      await saveSettings({ theme: id })
+    } catch {
+      // Revert the preview if the save itself failed - otherwise the
+      // dashboard would show a theme the portal/backend never agreed to.
+      setTheme(previous)
+      applyAdminTheme(THEMES.find((t) => t.id === previous) ?? THEMES[0])
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  async function handleSave() {
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      await saveSettings({
+        minutes_per_peso: parseInt(minutesPerPeso, 10),
+        portal_title: portalTitle,
+        shared_secret: sharedSecret,
+        guest_ssid: guestSsid,
+      })
+      setMessage({ text: 'Saved.', isError: false })
+    } catch (err) {
+      setMessage({ text: err instanceof ApiError ? err.message : 'Save failed', isError: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Text variant="display">Settings</Text>
+
+      <Card>
+        <Text variant="title">Billing</Text>
+        <div className="mt-3 flex max-w-sm flex-col gap-4">
+          <TextField label="Minutes credited per peso" value={minutesPerPeso} onChange={setMinutesPerPeso} />
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <TextField
+                label="Shared secret (ESP32 <-> router)"
+                value={sharedSecret}
+                onChange={setSharedSecret}
+                hint="Also pairs the ESP32: paste the value the ChromeFi Flasher showed after provisioning (usually the device's MAC with colons removed) - no need to enter the MAC separately on the Coinslot page."
+              />
+            </div>
+            <CopyButton getValue={() => sharedSecret} label="Copy shared secret" />
+          </div>
+        </div>
+      </Card>
+
+      <Card>
+        <Text variant="title">Portal</Text>
+        <div className="mt-3 flex max-w-sm flex-col gap-4">
+          <TextField label="Portal title" value={portalTitle} onChange={setPortalTitle} />
+          <TextField
+            label="WiFi Network Name"
+            value={guestSsid}
+            onChange={setGuestSsid}
+            hint="What customers see when connecting - safe to rename anytime, the ESP32 is on its own separate network"
+          />
+        </div>
+      </Card>
+
+      <Card>
+        <Text variant="title">Theme</Text>
+        <Text variant="caption" muted>
+          Applies instantly to this dashboard and to every customer's portal page.
+        </Text>
+        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => handleThemeSelect(t.id)}
+              disabled={themeBusy}
+              className={[
+                'flex flex-col items-center gap-2 rounded-lg border p-3 text-center transition disabled:cursor-not-allowed disabled:opacity-60',
+                theme === t.id ? 'border-accent ring-2 ring-accent-border' : 'border-border hover:border-accent-border',
+              ].join(' ')}
+            >
+              <span
+                className="h-8 w-full rounded-md"
+                style={{ background: `linear-gradient(to right, ${t.accent}, ${t.accentTo}, ${t.accent2})` }}
+              />
+              <Text variant="caption">{t.label}</Text>
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      <Card>
+        <Text variant="title">Client Portal Background</Text>
+        <Text variant="caption" muted>
+          Optional image shown behind the logo and Internet status on the client landing page. Leave empty to show
+          just the ChromeFi logo.
+        </Text>
+        <div className="mt-3 flex max-w-sm flex-col gap-3">
+          {portalBg && (
+            <img
+              src={`/cgi-bin/portal-bg?v=${portalBgV}`}
+              alt="Portal background preview"
+              className="h-32 w-full rounded-lg border border-border object-cover"
+            />
+          )}
+          <div className="flex items-center gap-3">
+            <input
+              ref={bgFileInputRef}
+              type="file"
+              accept="image/*"
+              disabled={bgBusy}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) handleBgFile(file)
+              }}
+              className="hidden"
+            />
+            <Button variant="secondary" size="sm" onPress={() => bgFileInputRef.current?.click()} loading={bgBusy}>
+              {portalBg ? 'Change Image' : 'Upload Image'}
+            </Button>
+            {portalBg && (
+              <Button variant="danger" size="sm" onPress={handleRemoveBg} disabled={bgBusy}>
+                Remove
+              </Button>
+            )}
+          </div>
+          {bgError && <span className="text-sm text-danger">{bgError}</span>}
+        </div>
+      </Card>
+
+      <div className="flex items-center gap-3">
+        <Button onPress={handleSave} loading={busy}>
+          Save Settings
+        </Button>
+        {message && (
+          <span className={['text-sm', message.isError ? 'text-danger' : 'text-success'].join(' ')}>
+            {message.text}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}

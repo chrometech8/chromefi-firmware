@@ -1,0 +1,55 @@
+#!/bin/sh
+# Admin: "Board Health" panel - uptime, RAM, ZRAM, flash, CPU load, wifi
+# clients, WAN status. Best-effort: anything not present on this board
+# (e.g. no zram) degrades to zero rather than erroring the whole response.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+uptime_secs="$(awk '{print int($1)}' /proc/uptime 2>/dev/null)"
+[ -z "$uptime_secs" ] && uptime_secs=0
+
+mem_total_kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)"
+mem_avail_kb="$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)"
+[ -z "$mem_total_kb" ] && mem_total_kb=0
+[ -z "$mem_avail_kb" ] && mem_avail_kb=0
+mem_used_pct=0
+[ "$mem_total_kb" -gt 0 ] && mem_used_pct=$(( (mem_total_kb - mem_avail_kb) * 100 / mem_total_kb ))
+mem_avail_mb=$(( mem_avail_kb / 1024 ))
+
+zram_total_mb=0
+zram_used_mb=0
+if [ -f /sys/block/zram0/disksize ]; then
+	zram_total_mb=$(( $(cat /sys/block/zram0/disksize) / 1048576 ))
+	if [ -f /sys/block/zram0/mm_stat ]; then
+		zram_used_mb=$(( $(awk '{print $1}' /sys/block/zram0/mm_stat) / 1048576 ))
+	fi
+fi
+zram_used_pct=0
+[ "$zram_total_mb" -gt 0 ] && zram_used_pct=$(( zram_used_mb * 100 / zram_total_mb ))
+
+flash_used_mb=0
+flash_total_mb=0
+df_line="$(df /overlay 2>/dev/null | awk 'NR==2')"
+[ -z "$df_line" ] && df_line="$(df / 2>/dev/null | awk 'NR==2')"
+if [ -n "$df_line" ]; then
+	flash_used_mb=$(( $(echo "$df_line" | awk '{print $3}') / 1024 ))
+	flash_total_mb=$(( $(echo "$df_line" | awk '{print $2}') / 1024 ))
+fi
+
+cpu_load="$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+[ -z "$cpu_load" ] && cpu_load="0.00"
+
+wifi_clients=0
+for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+	n="$(iw dev "$ifc" station dump 2>/dev/null | grep -c '^Station')"
+	wifi_clients=$(( wifi_clients + n ))
+done
+
+wan_up="false"
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up="true"
+
+json_header
+printf '{"status":"ok","uptime_secs":%s,"mem_used_pct":%s,"mem_avail_mb":%s,"zram_used_mb":%s,"zram_total_mb":%s,"zram_used_pct":%s,"flash_used_mb":%s,"flash_total_mb":%s,"cpu_load":%s,"wifi_clients":%s,"wan_up":%s}\n' \
+	"$uptime_secs" "$mem_used_pct" "$mem_avail_mb" "$zram_used_mb" "$zram_total_mb" "$zram_used_pct" \
+	"$flash_used_mb" "$flash_total_mb" "$cpu_load" "$wifi_clients" "$wan_up"

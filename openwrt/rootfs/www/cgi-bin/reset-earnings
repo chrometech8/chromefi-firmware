@@ -1,0 +1,10 @@
+#!/bin/sh
+# Admin: clears the transaction/earnings log (e.g. after collecting cash).
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+: > "$TRANSACTIONS_LOG"
+
+json_header
+echo '{"status":"ok"}'

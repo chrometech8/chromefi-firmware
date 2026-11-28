@@ -1,0 +1,52 @@
+#pragma once
+
+// Fixed, hidden WiFi network just for ESP32<->router traffic - baked in
+// at build time, the same for every unit, and NEVER touched by the admin
+// dashboard's guest-WiFi branding setting. That separation is deliberate:
+// if the ESP32 shared the guest-facing SSID, renaming or re-keying that
+// network from the dashboard would knock every coinslot offline with no
+// way to tell it the new credentials (it can't learn them over a
+// connection it just lost). Must match wireless.esp32mgmt in the
+// router's own uci-defaults script.
+#define WIFI_SSID        "ChromeFi-ESP32-Link"
+#define WIFI_PASSWORD    "xb7wRxgVV66DM4ZPymsr"
+
+// Must match pisowifi.settings.esp32_ip in /etc/config/pisowifi. Port 80
+// is OpenWrt's stock uhttpd default - there is no separate API port any
+// more, everything (portal, admin, credit) is served from one instance.
+#define ROUTER_API_HOST  "10.0.0.1"
+#define ROUTER_API_PORT  80
+
+// Must match pisowifi.settings.shared_secret in /etc/config/pisowifi.
+#define SHARED_SECRET    "change-me-before-deploy"
+
+// --- GPIO pins ---
+// Both reconfigurable per device over serial at first provisioning (see
+// the CFG: line format in pisowifi_coinslot.ino), and again anytime
+// afterward from the admin dashboard's Coinslot page (polled from
+// esp32-poll) - these are only the fallback defaults until either sets
+// real values in NVS. Match the VendoLabs coinslot board's own
+// silkscreen: "Coinslot Signal Pin = 15", "Relay Control Pin = 2" (its
+// "Charging Relay Pin (CH) = 32" is unrelated and not used here).
+
+// Coin acceptor pulse input (INPUT_PULLUP). Idle = HIGH, pulse = LOW.
+#define COIN_PIN         15
+
+// Relay module control output, switching 12V power to the coin acceptor.
+// This board's silkscreen says "Trigger Type = High": a HIGH signal
+// energizes the relay. Flip RELAY_ACTIVE_LEVEL if a different board
+// revision's relay is wired active-LOW instead.
+//
+// Reverted 2026-11-27: flipping this to LOW did not change the observed
+// symptom (coinslot still showed powered regardless), which means the
+// coinslot's power indicator isn't actually gated by this relay/pin at
+// all - see the live debugging session for what's actually going on
+// before changing this again.
+#define RELAY_PIN            2
+#define RELAY_ACTIVE_LEVEL   HIGH
+#define RELAY_INACTIVE_LEVEL (RELAY_ACTIVE_LEVEL == LOW ? HIGH : LOW)
+
+// Gap (ms) since the last pulse edge before a coin "train" is considered
+// finished and the total is sent to the router. Matches common CH-926
+// style acceptors (one clean pulse per coin, ~80-120ms pulse width).
+#define PULSE_TIMEOUT_MS 400

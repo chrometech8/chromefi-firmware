@@ -1,0 +1,81 @@
+#!/bin/sh
+# Admin: GET lists coin-rate tiers as JSON. POST {"action":"save","rates":
+# "<amount>:<minutes>:<mbps>,..."} replaces the whole list and reloads the
+# firewall so the new time/speed grants take effect immediately.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+list_json() {
+	json_header
+	printf '{"status":"ok","rates":['
+	first=1
+	while read -r amount minutes mbps; do
+		[ -z "$amount" ] && continue
+		[ "$first" -eq 0 ] && printf ','
+		first=0
+		printf '{"amount":%s,"minutes":%s,"mbps":%s}' "$amount" "$minutes" "$mbps"
+	done < "$RATES_FILE"
+	printf ']}\n'
+}
+
+if [ "$REQUEST_METHOD" = "GET" ]; then
+	list_json
+	exit 0
+fi
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+action="$(echo "$body" | sed -n 's/.*"action" *: *"\([^"]*\)".*/\1/p')"
+
+if [ "$action" = "save" ]; then
+	require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+	rates="$(echo "$body" | sed -n 's/.*"rates" *: *"\([^"]*\)".*/\1/p')"
+	tmp="$RATES_FILE.tmp"
+	: > "$tmp"
+
+	echo "$rates" | tr ',' '\n' | while IFS=: read -r amount minutes mbps; do
+		[ -z "$amount" ] && continue
+		case "$amount" in ''|*[!0-9]*) exit 1 ;; esac
+		case "$minutes" in ''|*[!0-9]*) exit 1 ;; esac
+		case "$mbps" in ''|*[!0-9]*) exit 1 ;; esac
+		[ "$amount" -gt 0 ] && [ "$minutes" -gt 0 ] && [ "$mbps" -gt 0 ] || exit 1
+		echo "$amount $minutes $mbps" >> "$tmp"
+	done
+	if [ $? -ne 0 ]; then
+		rm -f "$tmp"
+		json_header
+		echo '{"status":"error","message":"amount, minutes and mbps must all be positive whole numbers"}'
+		exit 0
+	fi
+
+	if [ -s "$tmp" ] && [ "$(awk '{print $1}' "$tmp" | sort | uniq -d | wc -l)" -gt 0 ]; then
+		rm -f "$tmp"
+		json_header
+		echo '{"status":"error","message":"each coin amount can only have one tier"}'
+		exit 0
+	fi
+
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		json_header
+		echo '{"status":"error","message":"at least one rate tier is required"}'
+		exit 0
+	fi
+
+	# Sorted to a separate file, never in-place (same input/output file
+	# hangs BusyBox's `sort` under uhttpd's CGI environment specifically).
+	sorted="$RATES_FILE.sorted"
+	sort -n "$tmp" > "$sorted"
+	rm -f "$tmp"
+	mv "$sorted" "$RATES_FILE"
+	# Detached from this CGI's own stdin/stdout - gen-nft.sh forks further
+	# (nft itself, etc.), and any inherited fd still open after we're done
+	# would make uhttpd wait for EOF that never comes instead of sending
+	# our response.
+	/etc/pisowifi/gen-nft.sh </dev/null >/dev/null 2>&1
+	list_json
+	exit 0
+fi
+
+json_header
+echo '{"status":"error","message":"unknown action"}'

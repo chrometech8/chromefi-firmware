@@ -1,0 +1,17 @@
+#!/bin/sh
+# Public, read-only list of the admin-configured coin-rate tiers, for the
+# client portal's collapsible "WiFi Rates" panel. No admin auth - this is
+# the same pricing already shown to anyone who inserts a coin, nothing
+# sensitive about it (unlike cgi-bin/rates, which also handles saving).
+. /etc/pisowifi/cgi-common.sh
+json_header
+
+printf '{"status":"ok","rates":['
+first=1
+while read -r amount minutes mbps; do
+	[ -z "$amount" ] && continue
+	[ "$first" -eq 0 ] && printf ','
+	first=0
+	printf '{"amount":%s,"minutes":%s,"mbps":%s}' "$amount" "$minutes" "$mbps"
+done < "$RATES_FILE"
+printf ']}\n'

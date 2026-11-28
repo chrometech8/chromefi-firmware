@@ -1,0 +1,67 @@
+#!/bin/sh
+# Admin: POST {"license_key":"...","username":"...","password":"..."} -
+# verifies the license + ChromeFi Manager account against
+# LICENSE_SERVER_URL's /activate/ endpoint and, if valid, marks this
+# device's license active locally.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+field_str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p"; }
+
+license_key="$(field_str license_key)"
+username="$(field_str username)"
+password="$(field_str password)"
+
+[ -z "$license_key" ] && fail "License key is required."
+[ -z "$username" ] && fail "Username is required."
+[ -z "$password" ] && fail "Password is required."
+
+command -v curl >/dev/null 2>&1 || fail "curl is not installed on this router - install it first (opkg install curl)."
+
+wan_up="false"
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up="true"
+[ "$wan_up" = "true" ] || fail "No internet connection. Connect your antenna to the internet and try again."
+
+device_mac="$(get_device_mac)"
+
+# Minimal JSON string escaping for the values we embed below - these come
+# from an admin-authenticated form, not an untrusted client, but a stray
+# quote/backslash in a password shouldn't be able to break the request body.
+json_escape() {
+	echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+post_body="{\"license_key\":\"$(json_escape "$license_key")\",\"device_id\":\"$(json_escape "$device_mac")\",\"email\":\"$(json_escape "$username")\",\"password\":\"$(json_escape "$password")\"}"
+
+resp="$(curl -s -m 15 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/activate/" 2>/dev/null)"
+
+[ -z "$resp" ] && fail "Couldn't reach the license server. Try again."
+
+valid="$(printf '%s' "$resp" | jsonfilter -e '@.valid' 2>/dev/null)"
+reason="$(printf '%s' "$resp" | jsonfilter -e '@.reason' 2>/dev/null)"
+
+if [ "$valid" = "true" ]; then
+	uci set pisowifi.settings.license_key="$license_key"
+	uci set pisowifi.settings.license_status="active"
+	uci set pisowifi.settings.license_last_checked_at="$(now)"
+	uci commit pisowifi
+	json_header
+	echo '{"status":"ok"}'
+	exit 0
+fi
+
+case "$reason" in
+	invalid_credentials) fail "Incorrect ChromeFi Manager username or password." ;;
+	not_found) fail "That license key isn't valid for this device." ;;
+	suspended) fail "This license has been suspended. Contact ChromeFi support." ;;
+	revoked) fail "This license has been revoked. Contact ChromeFi support." ;;
+	*) fail "Couldn't reach the license server. Try again." ;;
+esac
