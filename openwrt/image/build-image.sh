@@ -87,16 +87,19 @@ cd "$ARCH_NAME"
 # device list `make info` still manages to print afterward.
 mkdir -p tmp
 
-# Captured into a variable rather than piped straight into grep: with
-# `pipefail` set, `make info | grep -q ...` can report a spurious failure
-# even when the match is found, because `grep -q` exits as soon as it has
-# its match and closes the pipe, and `make` then dies with SIGPIPE/
-# "Broken pipe" trying to keep writing to it - that broken-pipe exit code
-# is what pipefail then sees, not grep's.
+# Captured into a variable rather than piped straight into grep, AND fed
+# to grep via a here-string rather than `echo ... | grep`: with `pipefail`
+# set, piping into a `grep -q`/`grep -m1` that exits the moment it finds a
+# match can report a spurious failure even though the match WAS found --
+# grep closing its end of the pipe early can SIGPIPE/"Broken pipe" the
+# writer on the other end (`make` if piped directly, or `echo` here) if it
+# hasn't finished writing yet, and that broken-pipe exit is what pipefail
+# then sees, not grep's. A here-string has no live pipe for an early-
+# exiting reader to break, so this race can't happen at all.
 info_output="$(make info)"
-if ! echo "$info_output" | grep -q "^$PROFILE\b"; then
+if ! grep -q "^$PROFILE\b" <<< "$info_output"; then
 	echo "PROFILE '$PROFILE' not found. Profiles matching comfast/ew71:" >&2
-	echo "$info_output" | grep -iB1 -E "comfast|ew71" >&2 || echo "$info_output" >&2
+	grep -iB1 -E "comfast|ew71" <<< "$info_output" >&2 || echo "$info_output" >&2
 	exit 1
 fi
 
