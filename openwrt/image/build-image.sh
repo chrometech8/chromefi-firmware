@@ -77,6 +77,16 @@ fi
 
 cd "$ARCH_NAME"
 
+# This release's Image Builder tarball doesn't actually include this
+# (empty) directory, but the Makefile assumes it exists for its own
+# staging -- without it, `make info`/`make image` fail internally
+# ("No such file or directory" for .../tmp, then a cascading "Broken
+# pipe") well before reaching anything PROFILE-related, which is
+# confusing because the error that surfaces is a misleading "PROFILE not
+# found" even though the profile genuinely is in the (corrupted, partial)
+# device list `make info` still manages to print afterward.
+mkdir -p tmp
+
 # Captured into a variable rather than piped straight into grep: with
 # `pipefail` set, `make info | grep -q ...` can report a spurious failure
 # even when the match is found, because `grep -q` exits as soon as it has
