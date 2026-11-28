@@ -3,11 +3,14 @@ import { Alert, Badge, Button, Card, Text, TextField } from '@ds'
 import { ApiError } from '../../api.ts'
 import {
   activateLicense,
+  applyFirmwareUpdate,
+  checkFirmwareUpdate,
   getLicenseStatus,
   getSystemHealth,
   reboot,
   saveSettings,
   shutdown,
+  type FirmwareUpdateCheck,
   type LicenseStatus,
   type SystemHealth,
 } from '../api.ts'
@@ -26,6 +29,11 @@ export function SystemPage() {
   const [licensePassword, setLicensePassword] = useState('')
   const [licenseBusy, setLicenseBusy] = useState(false)
   const [licenseMessage, setLicenseMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
+
+  const [firmware, setFirmware] = useState<FirmwareUpdateCheck | null>(null)
+  const [checkingFirmware, setCheckingFirmware] = useState(false)
+  const [updatingFirmware, setUpdatingFirmware] = useState(false)
+  const [firmwareMessage, setFirmwareMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
 
   function refreshLicense() {
     return getLicenseStatus().then(setLicense).catch(() => {})
@@ -73,6 +81,45 @@ export function SystemPage() {
     await reboot().catch(() => {})
   }
 
+  async function handleCheckFirmwareUpdate() {
+    setCheckingFirmware(true)
+    setFirmwareMessage(undefined)
+    try {
+      const result = await checkFirmwareUpdate()
+      setFirmware(result)
+      if (!result.updateAvailable) {
+        setFirmwareMessage({ text: "You're already running the latest version.", isError: false })
+      }
+    } catch (err) {
+      setFirmwareMessage({ text: err instanceof ApiError ? err.message : 'Failed to check for updates', isError: true })
+    } finally {
+      setCheckingFirmware(false)
+    }
+  }
+
+  async function handleApplyFirmwareUpdate() {
+    if (!firmware?.updateAvailable) return
+    if (
+      !window.confirm(
+        `Update to v${firmware.latestVersion} now? The router will be unreachable for 1-2 minutes while it flashes and reboots. Your settings (WiFi, rates, license, etc.) are kept -- this is an in-place update, not a reset. Do not unplug power during this time.`,
+      )
+    )
+      return
+
+    setUpdatingFirmware(true)
+    setFirmwareMessage(undefined)
+    try {
+      const result = await applyFirmwareUpdate()
+      setFirmwareMessage({
+        text: `${result.message}. This page will stop responding shortly -- reload it in a couple of minutes.`,
+        isError: false,
+      })
+    } catch (err) {
+      setFirmwareMessage({ text: err instanceof ApiError ? err.message : 'Failed to start the update', isError: true })
+      setUpdatingFirmware(false)
+    }
+  }
+
   async function handleShutdown() {
     if (
       !window.confirm(
@@ -98,6 +145,45 @@ export function SystemPage() {
           </div>
           <div>WiFi clients: {health?.wifi_clients ?? '-'}</div>
           <div>WAN: {health?.wan_up ? 'Online' : 'Offline'}</div>
+          <div>Firmware: v{health?.chromefi_version ?? '-'}</div>
+        </div>
+      </Card>
+
+      <Card>
+        <Text variant="title">Firmware Update</Text>
+        <div className="mt-3 flex flex-col gap-4">
+          <Text variant="caption" muted>
+            Updates in place over the network -- WiFi, rates, license, and all other settings are kept, same as any
+            normal OpenWrt sysupgrade. The router is unreachable for 1-2 minutes while it flashes and reboots.
+          </Text>
+
+          {firmware && (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-text">Installed: v{firmware.currentVersion}</span>
+              <span className="text-sm text-text">Latest: v{firmware.latestVersion}</span>
+              {firmware.updateAvailable ? (
+                <Badge tone="accent">Update available</Badge>
+              ) : (
+                <Badge tone="success">Up to date</Badge>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="secondary" onPress={handleCheckFirmwareUpdate} loading={checkingFirmware}>
+              Check for Updates
+            </Button>
+            {firmware?.updateAvailable && (
+              <Button onPress={handleApplyFirmwareUpdate} loading={updatingFirmware}>
+                Update to v{firmware.latestVersion}
+              </Button>
+            )}
+            {firmwareMessage && (
+              <span className={['text-sm', firmwareMessage.isError ? 'text-danger' : 'text-success'].join(' ')}>
+                {firmwareMessage.text}
+              </span>
+            )}
+          </div>
         </div>
       </Card>
 

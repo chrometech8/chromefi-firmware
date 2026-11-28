@@ -35,6 +35,7 @@ export type SystemHealth = {
   cpu_load: string
   wifi_clients: number
   wan_up: boolean
+  chromefi_version: string
 }
 
 export type Session = {
@@ -107,3 +108,13 @@ export const activateLicense = (fields: { licenseKey: string; username: string; 
       password: fields.password,
     }),
   )
+
+export type FirmwareUpdateCheck = {
+  currentVersion: string
+  latestVersion: string
+  updateAvailable: boolean
+}
+
+export const checkFirmwareUpdate = () => apiJson<FirmwareUpdateCheck>(apiGet('check-firmware-update'))
+export const applyFirmwareUpdate = () =>
+  apiJson<{ message: string; version: string }>(apiPost('apply-firmware-update'))

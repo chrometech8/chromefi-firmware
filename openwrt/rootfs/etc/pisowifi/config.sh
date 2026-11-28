@@ -33,6 +33,10 @@ PORTAL_BG_V="$(uci -q get pisowifi.settings.portal_bg_v)"
 # rootfs/etc/config/pisowifi; this fallback only matters if that option is
 # ever unset by hand.
 LICENSE_SERVER_URL="$(uci -q get pisowifi.settings.license_server_url)"
+# Public "latest published firmware" endpoint - used by cgi-bin/
+# check-firmware-update and apply-firmware-update. Same real-default/
+# fallback split as LICENSE_SERVER_URL above.
+FIRMWARE_UPDATE_CHECK_URL="$(uci -q get pisowifi.settings.firmware_update_check_url)"
 
 : "${RATE_SECONDS_PER_PESO:=3600}"
 : "${CLAIM_WINDOW_SECS:=90}"
@@ -47,6 +51,7 @@ LICENSE_SERVER_URL="$(uci -q get pisowifi.settings.license_server_url)"
 : "${GUEST_SSID:=ChromeFi PisoWifi}"
 : "${THEME:=cyan}"
 : "${LICENSE_SERVER_URL:=https://chromefi.chrome-technology.com/api/licenses}"
+: "${FIRMWARE_UPDATE_CHECK_URL:=https://chromefi.chrome-technology.com/api/downloads/latest/}"
 case "$PORTAL_BG_V" in ''|*[!0-9]*) PORTAL_BG_V=0 ;; esac
 
 # Session/claim state - ephemeral (tmpfs), fine to lose on reboot.

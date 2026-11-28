@@ -1,0 +1,76 @@
+#!/bin/sh
+# Admin: downloads the latest published comfast_ew71 firmware from
+# ChromeFi Manager and applies it via sysupgrade -- an OpenWrt-to-OpenWrt
+# in-place update, NOT the vendor-firmware transition (that one needs
+# "uncheck Keep settings" on first flash; this one preserves
+# /etc/config/* by design, same as any normal OpenWrt sysupgrade).
+#
+# Deliberately re-derives the download URL itself from the trusted
+# FIRMWARE_UPDATE_CHECK_URL rather than trusting anything the browser
+# sent -- this ultimately feeds a file straight into sysupgrade, so it
+# should never take an attacker-controllable URL as input.
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+json_header
+
+command -v curl >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || {
+	printf '{"status":"error","message":"update unavailable on this build"}\n'
+	exit 0
+}
+
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || {
+	printf '{"status":"error","message":"no internet connection"}\n'
+	exit 0
+}
+
+resp="$(curl -s -m 10 "${FIRMWARE_UPDATE_CHECK_URL}?device_model=comfast_ew71" 2>/dev/null)"
+if [ -z "$resp" ]; then
+	printf '{"status":"error","message":"could not reach ChromeFi Manager"}\n'
+	exit 0
+fi
+
+download_url="$(printf '%s' "$resp" | jsonfilter -e '@.url' 2>/dev/null)"
+latest_version="$(printf '%s' "$resp" | jsonfilter -e '@.version' 2>/dev/null)"
+if [ -z "$download_url" ] || [ -z "$latest_version" ]; then
+	printf '{"status":"error","message":"no published firmware found"}\n'
+	exit 0
+fi
+
+image_path="/tmp/chromefi-update.bin"
+rm -f "$image_path"
+
+if ! curl -fsS -m 120 -o "$image_path" "$download_url"; then
+	rm -f "$image_path"
+	printf '{"status":"error","message":"download failed"}\n'
+	exit 0
+fi
+
+# A truncated/failed download (an HTML error page, an empty body, a
+# partial transfer) should never reach sysupgrade. 1MB is comfortably
+# below any real sysupgrade image for this hardware but well above what a
+# failed download typically produces.
+image_size="$(wc -c < "$image_path" 2>/dev/null)"
+if [ -z "$image_size" ] || [ "$image_size" -lt 1048576 ]; then
+	rm -f "$image_path"
+	printf '{"status":"error","message":"downloaded image looks truncated or invalid"}\n'
+	exit 0
+fi
+
+# sysupgrade's own --test mode validates the image (board/arch
+# compatibility, image integrity) WITHOUT flashing anything -- a real
+# safety net against ever applying a bad or mismatched image, not
+# something this script invents itself.
+if ! sysupgrade -T "$image_path" >/dev/null 2>&1; then
+	rm -f "$image_path"
+	printf '{"status":"error","message":"image failed compatibility check - not applied"}\n'
+	exit 0
+fi
+
+printf '{"status":"ok","message":"updating to %s - device will reboot shortly","version":"%s"}\n' \
+	"$latest_version" "$latest_version"
+
+# Respond first (same pattern as cgi-bin/reboot) so the browser actually
+# gets this response before the device starts rebooting. No -n flag:
+# config is kept, exactly like any normal OpenWrt-to-OpenWrt sysupgrade.
+(sleep 2 && sysupgrade -v "$image_path") &

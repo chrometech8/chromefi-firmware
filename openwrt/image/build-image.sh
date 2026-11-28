@@ -112,6 +112,12 @@ mkdir -p "$MERGED"
 cp -a "$HERE/../rootfs/." "$MERGED/"
 cp -a "$FRONTEND_DIST/." "$MERGED/www/"
 
+# Read by cgi-bin/system-health (dashboard display) and cgi-bin/
+# check-firmware-update (compared against ChromeFi Manager's latest
+# published version) -- the one place this build's actual version number
+# ends up ON the device itself, not just in this build's own filename.
+echo "$CHROMEFI_VERSION" > "$MERGED/etc/chromefi-version"
+
 make image \
 	PROFILE="$PROFILE" \
 	PACKAGES="uhttpd curl jsonfilter" \

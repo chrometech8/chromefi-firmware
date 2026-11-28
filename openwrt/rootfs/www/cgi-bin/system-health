@@ -49,7 +49,14 @@ done
 wan_up="false"
 ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up="true"
 
+# Stamped into the image at build time (openwrt/image/build-image.sh) from
+# its own VERSION file -- traceable back to exactly which chromefi-firmware
+# CI build is actually running on this unit. See cgi-bin/
+# check-firmware-update for the "is a newer one published" check.
+chromefi_version="$(cat /etc/chromefi-version 2>/dev/null)"
+[ -z "$chromefi_version" ] && chromefi_version="unknown"
+
 json_header
-printf '{"status":"ok","uptime_secs":%s,"mem_used_pct":%s,"mem_avail_mb":%s,"zram_used_mb":%s,"zram_total_mb":%s,"zram_used_pct":%s,"flash_used_mb":%s,"flash_total_mb":%s,"cpu_load":%s,"wifi_clients":%s,"wan_up":%s}\n' \
+printf '{"status":"ok","uptime_secs":%s,"mem_used_pct":%s,"mem_avail_mb":%s,"zram_used_mb":%s,"zram_total_mb":%s,"zram_used_pct":%s,"flash_used_mb":%s,"flash_total_mb":%s,"cpu_load":%s,"wifi_clients":%s,"wan_up":%s,"chromefi_version":"%s"}\n' \
 	"$uptime_secs" "$mem_used_pct" "$mem_avail_mb" "$zram_used_mb" "$zram_total_mb" "$zram_used_pct" \
-	"$flash_used_mb" "$flash_total_mb" "$cpu_load" "$wifi_clients" "$wan_up"
+	"$flash_used_mb" "$flash_total_mb" "$cpu_load" "$wifi_clients" "$wan_up" "$chromefi_version"

@@ -50,3 +50,8 @@ config pisowifi 'settings'
 	# against license_server_url - bookkeeping for the admin UI and for
 	# license-check.sh's own periodic re-validation.
 	option license_last_checked_at ''
+	# Public (no auth) "latest published firmware" endpoint for THIS
+	# device model - see cgi-bin/check-firmware-update and
+	# apply-firmware-update, and ChromeFi Manager's downloads.views.
+	# LatestFirmwareImageView.
+	option firmware_update_check_url 'https://chromefi.chrome-technology.com/api/downloads/latest/'
