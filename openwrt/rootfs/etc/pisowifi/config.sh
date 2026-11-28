@@ -29,8 +29,9 @@ THEME="$(uci -q get pisowifi.settings.theme)"
 # the vendo owner changes the image, without needing a fresh filename.
 PORTAL_BG_V="$(uci -q get pisowifi.settings.portal_bg_v)"
 # Base URL of the ChromeFi Manager licenses API - used by cgi-bin/
-# activate-license and license-check.sh. See the matching comment in
-# rootfs/etc/config/pisowifi for the production override.
+# activate-license and license-check.sh. Real default lives in
+# rootfs/etc/config/pisowifi; this fallback only matters if that option is
+# ever unset by hand.
 LICENSE_SERVER_URL="$(uci -q get pisowifi.settings.license_server_url)"
 
 : "${RATE_SECONDS_PER_PESO:=3600}"
@@ -45,7 +46,7 @@ LICENSE_SERVER_URL="$(uci -q get pisowifi.settings.license_server_url)"
 : "${RELAY_ACTIVE_WINDOW_SECS:=30}"
 : "${GUEST_SSID:=ChromeFi PisoWifi}"
 : "${THEME:=cyan}"
-: "${LICENSE_SERVER_URL:=http://localhost:8010/api/licenses}"
+: "${LICENSE_SERVER_URL:=https://chromefi.chrome-technology.com/api/licenses}"
 case "$PORTAL_BG_V" in ''|*[!0-9]*) PORTAL_BG_V=0 ;; esac
 
 # Session/claim state - ephemeral (tmpfs), fine to lose on reboot.

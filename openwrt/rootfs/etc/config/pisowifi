@@ -14,7 +14,7 @@ config pisowifi 'settings'
 	# How long the relay stays energized after "Insert Coins" is tapped on
 	# the portal, or after each accepted coin (which pushes this back out).
 	option relay_active_window_secs '30'
-	option shared_secret 'change-me-before-deploy'
+	option shared_secret 'bsSNc3JwhJXxRRCoJhdi'
 	option portal_title 'ChromeFi PisoWifi'
 	# Default admin password is "admin" - change it from the dashboard on
 	# first login. Hash is sha256("chromefi:" + password).
@@ -45,8 +45,7 @@ config pisowifi 'settings'
 	# it only stops casual tampering via the config UI, not a determined
 	# attacker.
 	option license_trial_seal ''
-	# Production: set to https://<your-aws-host>/api/licenses
-	option license_server_url 'http://localhost:8010/api/licenses'
+	option license_server_url 'https://chromefi.chrome-technology.com/api/licenses'
 	# Unix epoch seconds of the last successful activate/validate call
 	# against license_server_url - bookkeeping for the admin UI and for
 	# license-check.sh's own periodic re-validation.

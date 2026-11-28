@@ -18,7 +18,7 @@
 #define ROUTER_API_PORT  80
 
 // Must match pisowifi.settings.shared_secret in /etc/config/pisowifi.
-#define SHARED_SECRET    "change-me-before-deploy"
+#define SHARED_SECRET    "bsSNc3JwhJXxRRCoJhdi"
 
 // --- GPIO pins ---
 // Both reconfigurable per device over serial at first provisioning (see
