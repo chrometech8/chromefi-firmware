@@ -68,7 +68,7 @@ jobs:
 
       - name: Publish to ChromeFi Manager
         env:
-          INGEST_URL: https://chromefi.chrome-technology.com/api/downloads/ingest/
+          INGEST_URL: https://manager.chrome-technology.com/api/downloads/ingest/
           INGEST_TOKEN: ${{ secrets.FIRMWARE_CI_INGEST_TOKEN }}
         run: |
           version="${{ steps.build.outputs.version }}"

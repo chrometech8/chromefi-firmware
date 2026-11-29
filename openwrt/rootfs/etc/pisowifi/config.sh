@@ -50,8 +50,8 @@ FIRMWARE_UPDATE_CHECK_URL="$(uci -q get pisowifi.settings.firmware_update_check_
 : "${RELAY_ACTIVE_WINDOW_SECS:=30}"
 : "${GUEST_SSID:=ChromeFi PisoWifi}"
 : "${THEME:=cyan}"
-: "${LICENSE_SERVER_URL:=https://chromefi.chrome-technology.com/api/licenses}"
-: "${FIRMWARE_UPDATE_CHECK_URL:=https://chromefi.chrome-technology.com/api/downloads/latest/}"
+: "${LICENSE_SERVER_URL:=https://manager.chrome-technology.com/api/licenses}"
+: "${FIRMWARE_UPDATE_CHECK_URL:=https://manager.chrome-technology.com/api/downloads/latest/}"
 case "$PORTAL_BG_V" in ''|*[!0-9]*) PORTAL_BG_V=0 ;; esac
 
 # Session/claim state - ephemeral (tmpfs), fine to lose on reboot.

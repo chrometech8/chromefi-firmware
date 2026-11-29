@@ -45,7 +45,7 @@ config pisowifi 'settings'
 	# it only stops casual tampering via the config UI, not a determined
 	# attacker.
 	option license_trial_seal ''
-	option license_server_url 'https://chromefi.chrome-technology.com/api/licenses'
+	option license_server_url 'https://manager.chrome-technology.com/api/licenses'
 	# Unix epoch seconds of the last successful activate/validate call
 	# against license_server_url - bookkeeping for the admin UI and for
 	# license-check.sh's own periodic re-validation.
@@ -54,4 +54,4 @@ config pisowifi 'settings'
 	# device model - see cgi-bin/check-firmware-update and
 	# apply-firmware-update, and ChromeFi Manager's downloads.views.
 	# LatestFirmwareImageView.
-	option firmware_update_check_url 'https://chromefi.chrome-technology.com/api/downloads/latest/'
+	option firmware_update_check_url 'https://manager.chrome-technology.com/api/downloads/latest/'
