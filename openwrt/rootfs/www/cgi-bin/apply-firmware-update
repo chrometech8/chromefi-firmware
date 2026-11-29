@@ -2,8 +2,11 @@
 # Admin: downloads the latest published comfast_ew71 firmware from
 # ChromeFi Manager and applies it via sysupgrade -- an OpenWrt-to-OpenWrt
 # in-place update, NOT the vendor-firmware transition (that one needs
-# "uncheck Keep settings" on first flash; this one preserves
-# /etc/config/* by design, same as any normal OpenWrt sysupgrade).
+# "uncheck Keep settings" on first flash; this one preserves /etc/config/*
+# by design, same as any normal OpenWrt sysupgrade -- PLUS /etc/pisowifi/
+# data/ (WiFi Rates, vouchers, blocked MACs, transaction log, portal
+# background), via this image's own /etc/sysupgrade.conf entry, since
+# that path isn't part of sysupgrade's own built-in preserve list.
 #
 # Deliberately re-derives the download URL itself from the trusted
 # FIRMWARE_UPDATE_CHECK_URL rather than trusting anything the browser
