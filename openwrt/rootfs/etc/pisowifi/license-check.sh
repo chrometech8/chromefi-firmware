@@ -12,3 +12,10 @@
 . /etc/pisowifi/license.sh
 
 license_remote_check 15
+
+# Retries registering this device's trial start with ChromeFi Manager if
+# license_init_trial's own attempt had no WAN to work with at the time -
+# see license_resync_trial_if_needed's own comment for why this matters
+# (closing the "factory-reset for a fresh trial" loophole for a device
+# that just happened to be offline at that exact moment).
+license_resync_trial_if_needed

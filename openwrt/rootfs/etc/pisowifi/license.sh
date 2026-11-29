@@ -4,14 +4,23 @@
 # directly by license-check.sh (a standalone, non-cgi-bin maintenance
 # script run from cron), again after config.sh.
 #
-# Trial tracking is 100% local/offline - no server contact needed during
-# the 3-day trial. It's bound to THIS router's own LAN MAC address (read
+# Trial tracking works fully offline - a brand-new device with no WAN
+# access yet still gets its 3-day window starting right now, no server
+# contact required. It's bound to THIS router's own LAN MAC address (read
 # fresh every time via get_device_mac below), NOT the ESP32 coinslot
 # board's MAC (pisowifi.settings.esp32_mac - a completely separate,
 # already-existing concept used only for pairing the coinslot controller
 # board; nothing in this file ever reads or writes that field). If this
 # image is ever moved onto different hardware, the stamped MAC won't
 # match any more and a fresh trial starts for that new machine.
+#
+# Whenever WAN IS available, though, a device also registers/reconciles
+# its trial start with ChromeFi Manager (license_sync_trial_with_server),
+# keyed by this same hardware MAC. That's what keeps a factory-reset-
+# style reflash (which wipes this device's own local stamp, unlike a
+# plain in-place sysupgrade) from granting a fresh trial window for a
+# device that's already used one: the server remembers the earliest
+# start it's ever seen for that MAC even after the local copy is gone.
 #
 # Only actual license activation (cgi-bin/activate-license) and the
 # periodic background re-validation (license-check.sh) ever talk to the
@@ -50,6 +59,49 @@ license_seal() {
 	echo -n "${started}:${mac}:${LICENSE_SEAL_SALT}" | sha256sum | cut -d' ' -f1
 }
 
+# Best-effort: asks ChromeFi Manager whether THIS device_mac already has a
+# known trial start on file, and reports `candidate_started` so the server
+# can register it if not. Echoes whichever of the two is earlier (the
+# server never moves a device's trial LATER - see licenses.services.
+# record_device_trial_seen on that side) and sets
+# license_trial_synced='1' on any successful response, so
+# license_resync_trial_if_needed below stops retrying once this has
+# actually been confirmed once. A no-op that just echoes
+# `candidate_started` back unchanged if curl/jsonfilter are missing, WAN
+# is down, or the server can't be reached - this must never block or slow
+# down a fresh device's first boot just because it has no internet yet.
+license_sync_trial_with_server() {
+	mac="$1"; candidate_started="$2"
+
+	command -v curl >/dev/null 2>&1 || { echo "$candidate_started"; return; }
+	command -v jsonfilter >/dev/null 2>&1 || { echo "$candidate_started"; return; }
+	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || {
+		echo "$candidate_started"
+		return
+	}
+
+	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started}"
+	resp="$(curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/trial-seen/" 2>/dev/null)"
+	if [ -z "$resp" ]; then
+		echo "$candidate_started"
+		return
+	fi
+
+	server_started="$(printf '%s' "$resp" | jsonfilter -e '@.started_at' 2>/dev/null)"
+	case "$server_started" in
+		''|*[!0-9]*)
+			# Not valid JSON / unexpected shape - treat as a transient
+			# failure, same as license_remote_check does.
+			echo "$candidate_started"
+			return
+			;;
+	esac
+
+	uci set pisowifi.settings.license_trial_synced='1'
+	uci commit pisowifi
+	echo "$server_started"
+}
+
 # Idempotent: stamps license_trial_started_at/device_mac/seal exactly
 # once. Does nothing if already stamped and its stored seal still checks
 # out against the stored started/mac. If it IS stamped but the seal
@@ -58,6 +110,17 @@ license_seal() {
 # THIS machine right now - tampering costs you whatever trial time had
 # already elapsed, it never grants extra time, and it never bricks the
 # device.
+#
+# A factory-reset-style reflash (not a plain in-place sysupgrade, which
+# already keeps /etc/config/* on its own) wipes this same local stamp,
+# which would otherwise make this branch treat a device that already
+# fully used its trial as brand-new. license_sync_trial_with_server
+# closes that: if ChromeFi Manager already has an earlier record for
+# this exact device_mac (hardware, unchanged by any reflash), that
+# earlier timestamp is what actually gets stamped here instead of "now" -
+# only a device with no WAN access at this exact moment falls back to
+# "now", and license_resync_trial_if_needed retries that correction
+# later once it does have one.
 license_init_trial() {
 	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
 	stored_mac="$(uci -q get pisowifi.settings.license_trial_device_mac)"
@@ -70,8 +133,8 @@ license_init_trial() {
 		# Seal mismatch - fall through and treat as first-ever below.
 	fi
 
-	new_started="$(now)"
 	new_mac="$(get_device_mac)"
+	new_started="$(license_sync_trial_with_server "$new_mac" "$(now)")"
 	uci set pisowifi.settings.license_trial_started_at="$new_started"
 	uci set pisowifi.settings.license_trial_device_mac="$new_mac"
 	uci set pisowifi.settings.license_trial_seal="$(license_seal "$new_started" "$new_mac")"
@@ -80,6 +143,28 @@ license_init_trial() {
 	# (activate-license, license-check.sh) already set.
 	[ -z "$(uci -q get pisowifi.settings.license_status)" ] && uci set pisowifi.settings.license_status='trial'
 	uci commit pisowifi
+}
+
+# Retries license_sync_trial_with_server for a device that stamped its
+# trial while WAN was down (so license_init_trial's own attempt, above,
+# had nothing to sync with) - called from license-check.sh's existing 6h
+# cron, not from any cgi-bin request path, since this is the only place
+# that needs to retry at all. No-op once license_trial_synced is already
+# '1'; cheap enough to just check every run rather than tracking its own
+# separate schedule.
+license_resync_trial_if_needed() {
+	[ "$(uci -q get pisowifi.settings.license_trial_synced)" = "1" ] && return
+
+	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
+	[ -z "$started" ] && return
+	mac="$(uci -q get pisowifi.settings.license_trial_device_mac)"
+
+	synced_started="$(license_sync_trial_with_server "$mac" "$started")"
+	if [ "$synced_started" != "$started" ]; then
+		uci set pisowifi.settings.license_trial_started_at="$synced_started"
+		uci set pisowifi.settings.license_trial_seal="$(license_seal "$synced_started" "$mac")"
+		uci commit pisowifi
+	fi
 }
 
 # Echoes exactly one of: trial / expired / active.
@@ -99,15 +184,21 @@ license_state() {
 		# Never stamped yet, or this trial was stamped for DIFFERENT
 		# hardware (image moved to a new unit) - clear any old stamp so
 		# license_init_trial below treats this as first-ever and (re)starts
-		# the clock fresh, bound to THIS machine. (A license that was
+		# the clock, bound to THIS machine. (A license that was
 		# active-then-revoked on different hardware never reaches this
 		# branch at all - the `active` check above already returned, and a
 		# non-active status can't grant extra trial time either way - see
 		# the comment on the fallthrough path below.)
+		#
+		# Does NOT assume "trial" outright here - falls through to the
+		# same elapsed-time check below instead. license_init_trial can
+		# stamp a PAST timestamp in this exact branch (a factory-reset
+		# -style reflash that license_sync_trial_with_server managed to
+		# correct against ChromeFi Manager's own record for this device's
+		# hardware MAC): that device needs to come back as "expired"
+		# immediately, not get a fresh trial window just because its own
+		# local stamp was wiped.
 		uci set pisowifi.settings.license_trial_started_at=''
-		license_init_trial
-		echo trial
-		return
 	fi
 
 	# Stamped for this exact machine already - just re-verify the seal
