@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Button, Card, Text, TextField } from '@ds'
+import { Button, Text, TextField } from '@ds'
+import { BrandMark } from '../BrandMark.tsx'
 
 export function LoginView({ onLogin }: { onLogin: (password: string) => Promise<string | null> }) {
   const [password, setPassword] = useState('')
@@ -14,25 +15,24 @@ export function LoginView({ onLogin }: { onLogin: (password: string) => Promise<
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-bg px-4">
-      <Card padding="lg">
-        <form
-          className="flex w-[280px] flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            submit()
-          }}
-        >
-          <Text variant="title">ChromeFi PisoWifi</Text>
-          <Text variant="caption" muted>
-            Admin Dashboard
-          </Text>
-          <TextField label="Admin password" kind="password" value={password} onChange={setPassword} error={error} />
-          <Button submit loading={busy}>
-            Log In
-          </Button>
-        </form>
-      </Card>
+    <div className="auth-gradient flex min-h-dvh items-center justify-center px-4">
+      <form
+        className="flex w-full max-w-[22rem] flex-col gap-6"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
+        <div className="flex flex-col items-center gap-3 text-center">
+          <BrandMark className="size-[64px]" />
+          <Text variant="display">ChromeFi PisoWifi</Text>
+          <Text muted>Admin Dashboard</Text>
+        </div>
+        <TextField label="Admin password" kind="password" value={password} onChange={setPassword} error={error} />
+        <Button submit loading={busy}>
+          Log In
+        </Button>
+      </form>
     </div>
   )
 }

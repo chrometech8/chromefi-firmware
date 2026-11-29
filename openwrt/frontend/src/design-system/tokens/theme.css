@@ -68,3 +68,14 @@
 }
 
 @source inline("bg-text bg-text-heading bg-bg bg-border bg-code-bg bg-accent bg-accent-bg bg-accent-border bg-success bg-success-bg bg-danger bg-danger-bg w-0 w-1 w-2 w-3 w-4 w-6 w-8 rounded-sm rounded-md rounded-lg rounded-full shadow-sm shadow-md font-sans font-heading font-mono text-sm text-md text-lg text-xl");
+
+/* Login screen: a soft two-glow radial gradient over the app's own dark
+   base, same card-less floating-form treatment as chromefi-manager's own
+   sign-in page -- this app has no light mode to defend against, so no
+   token overrides needed, just the background itself. */
+.auth-gradient {
+  background:
+    radial-gradient(ellipse 900px 650px at 85% 95%, rgba(139, 92, 246, 0.18), transparent 60%),
+    radial-gradient(ellipse 700px 550px at 8% 5%, rgba(139, 92, 246, 0.12), transparent 60%),
+    var(--color-bg);
+}
