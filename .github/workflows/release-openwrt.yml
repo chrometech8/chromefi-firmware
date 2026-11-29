@@ -24,6 +24,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history, not the default shallow single commit -- the
+          # release-notes step below walks commit log back to the last
+          # release boundary, which a depth-1 clone can't see.
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -54,6 +59,33 @@ jobs:
           ./build-image.sh
           echo "version=${version_before}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate release notes from commit history
+        id: notes
+        run: |
+          # Boundary = the VERSION-bump commit this workflow made the last
+          # time it published a build (see "Commit the bumped VERSION"
+          # below) -- everything after that touching openwrt/ (rootfs,
+          # frontend, image) is what's actually new in this image. Falls
+          # back to the last 20 such commits when there's no prior bump
+          # commit to anchor on (the very first release).
+          prev_sha="$(git log --grep='^Release chromefi-ew71 firmware v' --format='%H' -n 1 || true)"
+          notes_file="${RUNNER_TEMP}/release-notes.txt"
+          if [ -n "$prev_sha" ]; then
+            git log --no-merges --format='- %s' "${prev_sha}..HEAD" -- openwrt > "$notes_file"
+          else
+            git log --no-merges --format='- %s' -n 20 -- openwrt > "$notes_file"
+          fi
+          if [ ! -s "$notes_file" ]; then
+            echo "No functional changes recorded for this build." > "$notes_file"
+          fi
+          {
+            echo
+            echo "Built by GitHub Actions from commit ${GITHUB_SHA:0:7}."
+          } >> "$notes_file"
+          # The backend's notes field caps at 20000 chars -- stay well under it.
+          head -c 19000 "$notes_file" > "${notes_file}.trunc" && mv "${notes_file}.trunc" "$notes_file"
+          echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
+
       - name: Publish to ChromeFi Manager
         env:
           INGEST_URL: https://manager.chrome-technology.com/api/downloads/ingest/
@@ -69,7 +101,7 @@ jobs:
             -H "X-Firmware-Ingest-Token: ${INGEST_TOKEN}" \
             -F "device_model=comfast_ew71" \
             -F "version=${version}" \
-            -F "notes=Built by GitHub Actions (chrometech8/chromefi-firmware) from commit ${GITHUB_SHA}" \
+            -F "notes=<${{ steps.notes.outputs.notes_file }}" \
             -F "file=@${file};filename=chromefi-ew71-v${version}-sysupgrade.bin"
 
       - name: Commit the bumped VERSION
