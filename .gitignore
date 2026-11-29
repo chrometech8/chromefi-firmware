@@ -9,11 +9,17 @@ openwrt/frontend/dist/
 
 # ESP32 (PlatformIO)
 esp32/pisowifi_coinslot/.pio/
-# build-firmware.sh packages into <repo-root>/flasher/firmware/ -- in the
-# original chromefi/ layout that's the real Flasher app; here it's just a
-# CI/local scratch landing spot (release-esp32.yml zips it up and uploads
-# it, nothing reads it back from disk afterward).
-/flasher/
+
+# ChromeFi Flasher (Windows desktop app) -- flasher/ is the real app
+# source now (moved in from the old standalone chromefi/flasher/ repo),
+# built the same way as esp32/openwrt (see release-flasher.yml). Only its
+# own build scratch/output stays ignored; build-firmware.sh also still
+# packages freshly-built ESP32 firmware into flasher/firmware/ (the
+# Flasher app's bundled seed/fallback versions), which stays tracked.
+flasher/.venv/
+flasher/dist/
+flasher/dist-tmp/
+flasher/build/
 
 # OS/editor cruft
 .DS_Store
