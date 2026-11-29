@@ -78,4 +78,19 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add openwrt/image/VERSION
           git commit -m "Release chromefi-ew71 firmware v${{ steps.build.outputs.version }} [skip ci]"
-          git push
+          # main can have moved since this job's own checkout (another
+          # workflow run, or someone pushing directly) -- a plain `git push`
+          # then gets rejected as non-fast-forward. Rebase the one-file
+          # VERSION-bump commit onto whatever's newest and retry rather than
+          # failing the whole release over a race that has nothing to do
+          # with this build.
+          for attempt in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push rejected (main moved) -- rebasing and retrying ($attempt/5)..."
+            git fetch origin main
+            git rebase origin/main
+          done
+          echo "::error::Could not push the VERSION bump after 5 attempts" >&2
+          exit 1
