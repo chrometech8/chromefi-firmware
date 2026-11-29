@@ -58,7 +58,7 @@ export type LicenseState = 'trial' | 'active' | 'expired'
 
 export type LicenseStatus = {
   state: LicenseState
-  days_left: number
+  seconds_left: number
   license_key: string
   device_mac: string
   last_checked_at: number | null

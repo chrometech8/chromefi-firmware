@@ -127,11 +127,12 @@ license_state() {
 	fi
 }
 
-# Integer days remaining in the 3-day trial window (0 if not currently in
+# Exact seconds remaining in the 3-day trial window (0 if not currently in
 # an active trial, i.e. already active on a paid license or expired).
-# Rounds UP to a whole day so e.g. "6 hours left" still reads as 1 day
-# left rather than misleadingly showing 0.
-license_days_left() {
+# Unlike a whole-day count, this doesn't round up -- the admin UI uses it
+# to show a precise "X days Y hours left" and to tick a live countdown
+# client-side between page loads.
+license_seconds_left() {
 	if [ "$(license_state)" != "trial" ]; then
 		echo 0
 		return
@@ -140,7 +141,7 @@ license_days_left() {
 	elapsed=$(( $(now) - started ))
 	remaining=$(( TRIAL_SECONDS - elapsed ))
 	[ "$remaining" -lt 0 ] && remaining=0
-	echo $(( (remaining + 86399) / 86400 ))
+	echo "$remaining"
 }
 
 # Echoes 1 only when license_state is "expired" (0 for trial or active).

@@ -15,6 +15,19 @@ import {
   type SystemHealth,
 } from '../api.ts'
 
+/** "2 days 14 hours left" above one day; "3 hours 12 minutes left" once
+ * it's down to the final day -- finer-grained the closer it gets, since
+ * "X days" alone stops being useful information once X is 0. */
+function formatTrialRemaining(totalSeconds: number): string {
+  const days = Math.floor(totalSeconds / 86400)
+  const hours = Math.floor((totalSeconds % 86400) / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+
+  if (days > 0) return `${days} day${days === 1 ? '' : 's'} ${hours} hour${hours === 1 ? '' : 's'} left`
+  if (hours > 0) return `${hours} hour${hours === 1 ? '' : 's'} ${minutes} minute${minutes === 1 ? '' : 's'} left`
+  return `${minutes} minute${minutes === 1 ? '' : 's'} left`
+}
+
 export function SystemPage() {
   const [health, setHealth] = useState<SystemHealth | null>(null)
   const [newPassword, setNewPassword] = useState('')
@@ -24,6 +37,10 @@ export function SystemPage() {
   const [shuttingDown, setShuttingDown] = useState(false)
 
   const [license, setLicense] = useState<LicenseStatus | null>(null)
+  // Ticks down locally between refreshLicense() calls so the badge updates
+  // every second without hitting the router's own (shell-script-backed,
+  // not cheap to spam) license-status endpoint that often.
+  const [liveSecondsLeft, setLiveSecondsLeft] = useState(0)
   const [licenseKey, setLicenseKey] = useState('')
   const [licenseUsername, setLicenseUsername] = useState('')
   const [licensePassword, setLicensePassword] = useState('')
@@ -36,13 +53,47 @@ export function SystemPage() {
   const [firmwareMessage, setFirmwareMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
 
   function refreshLicense() {
-    return getLicenseStatus().then(setLicense).catch(() => {})
+    return getLicenseStatus()
+      .then((status) => {
+        setLicense(status)
+        setLiveSecondsLeft(status.seconds_left)
+      })
+      .catch(() => {})
   }
 
   useEffect(() => {
     getSystemHealth().then(setHealth).catch(() => {})
     refreshLicense()
   }, [])
+
+  useEffect(() => {
+    if (license?.state !== 'trial') return
+    const timer = setInterval(() => {
+      setLiveSecondsLeft((seconds) => {
+        if (seconds <= 1) {
+          // Hit zero -- re-check with the router for the authoritative
+          // expired transition instead of just freezing the badge at 0,
+          // which would keep saying "trial" after it's actually over.
+          refreshLicense()
+          return 0
+        }
+        return seconds - 1
+      })
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [license?.state])
+
+  useEffect(() => {
+    if (license?.state !== 'trial') return
+    // Browsers throttle/suspend timers in a backgrounded tab, so the
+    // 1-second tick above can fall behind while this page isn't visible --
+    // re-sync with the router the moment the admin switches back to it.
+    function onVisible() {
+      if (document.visibilityState === 'visible') refreshLicense()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [license?.state])
 
   async function handleActivateLicense() {
     if (!licenseKey || !licenseUsername || !licensePassword) return
@@ -209,11 +260,7 @@ export function SystemPage() {
         <div className="mt-3 flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-3">
             {license?.state === 'active' && <Badge tone="success">Active</Badge>}
-            {license?.state === 'trial' && (
-              <Badge tone="accent">
-                Trial — {license.days_left} day{license.days_left === 1 ? '' : 's'} left
-              </Badge>
-            )}
+            {license?.state === 'trial' && <Badge tone="accent">Trial — {formatTrialRemaining(liveSecondsLeft)}</Badge>}
             {license?.state === 'expired' && <Badge tone="danger">Trial expired</Badge>}
             {license?.license_key && <span className="text-sm text-text">Key: {license.license_key}</span>}
           </div>
