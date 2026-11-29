@@ -136,7 +136,12 @@ export function SettingsPage() {
       <Card>
         <Text variant="title">Billing</Text>
         <div className="mt-3 flex max-w-sm flex-col gap-4">
-          <TextField label="Minutes credited per peso" value={minutesPerPeso} onChange={setMinutesPerPeso} />
+          <TextField
+            label="Fallback rate (minutes per peso)"
+            value={minutesPerPeso}
+            onChange={setMinutesPerPeso}
+            hint="Only used when a coin's amount doesn't exactly match one of the tiers configured under WiFi Rates -- e.g. an odd denomination your coin acceptor takes that isn't its own tier there."
+          />
           <div className="flex items-end gap-2">
             <div className="flex-1">
               <TextField
