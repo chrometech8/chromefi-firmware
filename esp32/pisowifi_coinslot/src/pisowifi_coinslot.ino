@@ -257,10 +257,23 @@ void setup() {
   loadConfig();
 
   // Needed before WiFi.macAddress() returns the real station MAC, and
-  // before any WiFi.begin() call later - set once, up front.
+  // before any WiFi.begin() call later - set once, up front. Right after
+  // WiFi.mode(), the driver can still report a placeholder all-zero MAC
+  // for a few milliseconds (seen in practice right after a brownout
+  // reset) - the Flasher derives this unit's shared secret from whatever
+  // MAC: line it sees first, so printing a zero MAC here would silently
+  // provision every such device with the same degenerate, guessable
+  // secret instead of one unique to it. A real station MAC is never
+  // all-zero, so poll briefly for one before printing it.
   WiFi.mode(WIFI_STA);
+  String mac = WiFi.macAddress();
+  uint32_t macDeadline = millis() + 1000;
+  while (mac == "00:00:00:00:00:00" && millis() < macDeadline) {
+    delay(10);
+    mac = WiFi.macAddress();
+  }
   Serial.print("MAC:");
-  Serial.println(WiFi.macAddress());
+  Serial.println(mac);
 
   pinMode(cfgCoinPin, INPUT_PULLUP);
   pinMode(cfgRelayPin, OUTPUT);

@@ -44,8 +44,15 @@ def provision_device(port, router_host, router_port, shared_secret,
                     continue
                 log_fn(f"device: {text}")
                 if text.startswith("MAC:"):
-                    detected_mac = text[4:].strip().upper()
-                    mac_fn(detected_mac)
+                    candidate = text[4:].strip().upper()
+                    # A real station MAC is never all-zero - the firmware
+                    # itself waits briefly for a valid one before ever
+                    # printing this line, but if it still shows up this
+                    # guards against deriving every such device's shared
+                    # secret from the same degenerate, guessable value.
+                    if candidate != "00:00:00:00:00:00":
+                        detected_mac = candidate
+                        mac_fn(detected_mac)
                 if text == "READY" or text.startswith("CFG_CUR:"):
                     ready = True
                     break
