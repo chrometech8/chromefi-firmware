@@ -20,6 +20,10 @@ class LoginError(Exception):
 
 
 def login(session: requests.Session, email: str, password: str, api_base: str = DEFAULT_API_BASE) -> None:
+    # Same origin the login POST needs to carry as Origin/Referer below --
+    # api_base already ends in "/api", so this is just that with the
+    # trailing segment dropped (e.g. "https://manager.chrome-technology.com").
+    origin = api_base.rsplit("/api", 1)[0]
     try:
         # GET /auth/session/ explicitly calls Django's get_token(request),
         # which is what actually sets the csrftoken cookie on the response
@@ -32,13 +36,29 @@ def login(session: requests.Session, email: str, password: str, api_base: str = 
         resp = session.post(
             f"{api_base}/auth/login/",
             json={"email": email, "password": password, "remember_device": False},
-            headers={"X-CSRFToken": session.cookies.get("csrftoken", "")},
+            headers={
+                "X-CSRFToken": session.cookies.get("csrftoken", ""),
+                # Django's CSRF check requires an Origin (or, failing that,
+                # a Referer) matching CSRF_TRUSTED_ORIGINS on every HTTPS
+                # POST, regardless of whether the CSRF token itself is
+                # valid -- a browser sends these on its own, but `requests`
+                # never does, so without this the login POST gets a 403
+                # CSRF rejection even with perfectly correct credentials.
+                "Origin": origin,
+                "Referer": f"{origin}/",
+            },
             timeout=15,
         )
     except requests.RequestException as exc:
         raise LoginError(f"Could not reach ChromeFi Manager ({exc}).") from exc
-    if resp.status_code != 200:
+    if resp.status_code == 401:
         raise LoginError("Invalid email or password.")
+    if resp.status_code != 200:
+        # Anything else (a CSRF rejection, a 5xx, ...) is NOT "wrong
+        # credentials" and showing it as that hides the real cause --
+        # surface the actual status/body instead.
+        detail = resp.text[:200].strip()
+        raise LoginError(f"Login failed (HTTP {resp.status_code}){f': {detail}' if detail else ''}.")
 
 
 def fetch_and_cache_esp32_firmware(
