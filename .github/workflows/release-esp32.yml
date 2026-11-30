@@ -53,6 +53,8 @@ jobs:
       - name: Build + package firmware (auto-bumps VERSION on success)
         id: build
         working-directory: esp32/pisowifi_coinslot
+        env:
+          ESP32_SHARED_SECRET: ${{ secrets.ESP32_SHARED_SECRET }}
         run: |
           version_before="$(cat VERSION)"
           ./build-firmware.sh

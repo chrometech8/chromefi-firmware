@@ -18,7 +18,15 @@
 #define ROUTER_API_PORT  80
 
 // Must match pisowifi.settings.shared_secret in /etc/config/pisowifi.
-#define SHARED_SECRET    "bsSNc3JwhJXxRRCoJhdi"
+// The real production value is never committed here - it's injected at
+// build time from the ESP32_SHARED_SECRET GitHub Actions secret (see
+// build-firmware.sh and release-esp32.yml), via a -D SHARED_SECRET=...
+// compiler flag that overrides this #define. This placeholder is only
+// what a local/dev build without that env var set ends up with, and
+// deliberately won't match any real router's configured secret.
+#ifndef SHARED_SECRET
+#define SHARED_SECRET    "dev-placeholder-set-ESP32_SHARED_SECRET"
+#endif
 
 // --- GPIO pins ---
 // Both reconfigurable per device over serial at first provisioning (see

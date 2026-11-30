@@ -26,6 +26,18 @@ if [ -e "$DEST" ]; then
 	exit 1
 fi
 
+# The real production shared secret lives only as the ESP32_SHARED_SECRET
+# GitHub Actions secret (see release-esp32.yml), never committed to
+# config.h. PlatformIO merges PLATFORMIO_BUILD_FLAGS into the compiler
+# flags for every source file, so this overrides config.h's own #ifndef-
+# guarded placeholder default. Not set here (a local/dev build) -> that
+# placeholder applies instead, which deliberately won't match any real
+# router's configured secret.
+if [ -n "${ESP32_SHARED_SECRET:-}" ]; then
+	export PLATFORMIO_BUILD_FLAGS="-D SHARED_SECRET=\\\"${ESP32_SHARED_SECRET}\\\""
+	echo "Building with SHARED_SECRET from ESP32_SHARED_SECRET (not config.h's placeholder)."
+fi
+
 echo "Building firmware (pio run)..."
 cd "$HERE"
 pio run
