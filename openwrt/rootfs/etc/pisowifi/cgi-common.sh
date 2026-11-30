@@ -21,3 +21,39 @@ json_header() {
 sanitize_mac() {
 	echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:'
 }
+
+# Written by esp32-poll/credit on every successfully-authenticated request
+# (shared secret match) - tmpfs (STATE_DIR), not flash, since this gets
+# written roughly every 2s. The one signal cgi-bin/status's coinslot_online
+# actually uses (see esp32_seen_recently below).
+ESP32_LAST_SEEN_FILE="$STATE_DIR/esp32_last_seen"
+
+# Call once from any endpoint the ESP32 itself has just authenticated to
+# with the shared secret (esp32-poll, credit) - records that it's alive
+# right now, and self-heals the stored Reserved IP if DHCP actually gave
+# it a different address than whatever's configured there. A DHCP
+# reservation created for a MAC that already holds an active lease at a
+# different IP does NOT take effect until that lease is renewed
+# (typically only on reboot/reconnect) - previously this meant a fully
+# powered-on, correctly-paired ESP32 polling every ~2s could still get
+# rejected (and show "offline") indefinitely, until someone power-cycled
+# it so it re-DHCPed onto the reserved address. The shared secret is this
+# project's own real authentication for these endpoints (see each one's
+# own header comment); the configured IP is now just a best-effort hint
+# kept in sync FROM that authenticated traffic, never a hard gate on it.
+# Commits (a flash write) only on an actual change, not every poll.
+esp32_mark_seen() {
+	now > "$ESP32_LAST_SEEN_FILE"
+	[ "$REMOTE_ADDR" = "$ESP32_IP" ] && return
+	uci set pisowifi.settings.esp32_ip="$REMOTE_ADDR"
+	uci commit pisowifi
+}
+
+# 0/1 - whether an authenticated ESP32 request has landed within the last
+# few poll intervals. It polls every ~2s; a 10s window tolerates a couple
+# of missed/slow polls without flapping "online" on every minor hiccup.
+esp32_seen_recently() {
+	[ -f "$ESP32_LAST_SEEN_FILE" ] || { echo 0; return; }
+	last="$(cat "$ESP32_LAST_SEEN_FILE")"
+	if [ "$(( $(now) - last ))" -le 10 ]; then echo 1; else echo 0; fi
+}

@@ -63,10 +63,12 @@ export function CoinslotPage() {
 
   async function verifyPairing() {
     setVerifying(true)
-    // The ESP32 may take a moment to pick up a freshly-created DHCP
-    // reservation (especially if it was already running before this MAC
-    // was paired), so give it a few short tries rather than judging on
-    // one immediate ping.
+    // coinslot_online now reflects the ESP32's own authenticated poll
+    // (shared secret), not a ping to the Reserved IP -- it's never gated
+    // on a DHCP reservation actually taking effect, so this should see it
+    // within a poll cycle or two (~2s apart) rather than needing a
+    // power-cycle. A few short tries rather than judging on one immediate
+    // check just covers the ESP32's own poll interval.
     for (let attempt = 0; attempt < 4; attempt++) {
       if (attempt > 0) await wait(1500)
       const result = await apiJson<PollStatus>(apiGet('status')).catch(() => null)
@@ -78,7 +80,7 @@ export function CoinslotPage() {
       }
     }
     setToast({
-      text: "Saved, but the ESP32 isn't responding at this IP yet - power-cycle it so it picks up the reservation.",
+      text: "Saved, but the ESP32 hasn't polled in yet - check it's powered on and connected to the ChromeFi-ESP32-Link WiFi network.",
       tone: 'warning',
     })
     setVerifying(false)

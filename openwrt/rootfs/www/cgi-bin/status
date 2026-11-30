@@ -49,9 +49,15 @@ if [ -n "$mac" ]; then
 	fi
 fi
 
+# Whether the ESP32 itself has authenticated (shared secret) a poll/credit
+# request recently - not an ICMP ping to the configured Reserved IP, which
+# can report "online" for the wrong device (something else now squatting
+# that address) or "offline" for the right one (DHCP hasn't actually
+# moved it there yet - see esp32_mark_seen's own comment for why that
+# used to make a perfectly healthy, polling ESP32 show as offline).
 coinslot_online=0
 if [ "$COINSLOT_ENABLED" = "1" ]; then
-	ping -c1 -W1 -q "$ESP32_IP" >/dev/null 2>&1 && coinslot_online=1
+	[ "$(esp32_seen_recently)" = "1" ] && coinslot_online=1
 fi
 
 internet_online=0
