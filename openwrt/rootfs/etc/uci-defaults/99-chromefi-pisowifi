@@ -8,6 +8,22 @@
 # out of here - set those from the admin dashboard at http://10.0.0.1/admin
 # after first boot instead.
 
+# `uci set network.lan=interface` (not a bare `uci set network.lan.X=`)
+# so this still works even if `network.lan` was never a proper interface
+# section to begin with -- and `proto=static` is set explicitly, not
+# assumed, because leaving it unset silently defeats ipaddr/netmask
+# below the moment it ISN'T already 'static'. Both matter specifically
+# on a first-ever flash from the Comfast stock firmware with "Keep
+# settings" left checked (the default checkbox state, easy to miss on
+# an unfamiliar vendor page): sysupgrade's own keep-settings migration
+# then carries stock's OWN /etc/config/network into this image instead
+# of a clean one, and if stock's own `lan` proto wasn't static, ipaddr/
+# netmask here were silently never actually applied, leaving the router
+# fully booted (solid power LED, not an actual brick) but unreachable at
+# the 10.0.0.1 anyone would look for it at -- until a full factory reset
+# wiped the inherited config back out and let a clean one take over.
+uci set network.lan='interface'
+uci set network.lan.proto='static'
 uci set network.lan.ipaddr='10.0.0.1'
 uci set network.lan.netmask='255.255.255.0'
 uci commit network
