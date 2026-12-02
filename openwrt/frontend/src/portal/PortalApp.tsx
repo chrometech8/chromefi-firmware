@@ -8,7 +8,9 @@ import landingMusicMp3 from '../assets/landing-music.mp3'
 import machineOfflineMp3 from '../assets/machine-offline.mp3'
 import { ApiError } from '../api.ts'
 import { DEFAULT_THEME, getTheme, type Theme } from '../themes.ts'
+import { decodeQrPhoto, voucherCodeFromQr } from './scanQr.ts'
 import {
+  CameraIcon,
   ChevronIcon,
   ClockIcon,
   CoinIcon,
@@ -547,6 +549,37 @@ export function PortalApp() {
     wasConnectedRef.current = connected
   }, [connected])
 
+  // Every hook must stay above the `if (!status)` early return below. A
+  // hook that only runs once status has loaded changes the hook count
+  // between renders, which React treats as a crash (a blank portal).
+
+  // "Scan QR Code" opens the phone's camera app (see scanQr.ts for why
+  // it isn't a live preview); the photo comes back to handleScanPhoto.
+  const scanInputRef = useRef<HTMLInputElement>(null)
+  const [scanBusy, setScanBusy] = useState(false)
+
+  // A voucher QR (admin Vouchers page) opens /?voucher=CODE: redeem it
+  // straight away, showing the voucher dialog so a failure (already used,
+  // mistyped link) is explained and the code can be retried by hand. The
+  // parameter is dropped from the address first, so a reload doesn't try
+  // the same code again. The ref keeps React's dev double-mount from
+  // redeeming twice. redeemCode is declared further down; function
+  // declarations are hoisted, and this only runs after the render anyway.
+  const qrVoucherHandledRef = useRef(false)
+  useEffect(() => {
+    if (qrVoucherHandledRef.current) return
+    qrVoucherHandledRef.current = true
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('voucher')?.trim().toUpperCase()
+    if (!code) return
+    params.delete('voucher')
+    const query = params.toString()
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`)
+    setVoucherCode(code)
+    setVoucherOpen(true)
+    void redeemCode(code)
+  }, [])
+
   // Nothing is known about this client (theme, background, blocked/paying
   // state) until the first status poll lands - rendering the plain default
   // view in the meantime just flashes it before the real one (themed,
@@ -641,26 +674,29 @@ export function PortalApp() {
     void redeemCode(voucherCode)
   }
 
-  // A voucher QR (admin Vouchers page) opens /?voucher=CODE: redeem it
-  // straight away, showing the voucher dialog so a failure (already used,
-  // mistyped link) is explained and the code can be retried by hand. The
-  // parameter is dropped from the address first, so a reload doesn't try
-  // the same code again. The ref keeps React's dev double-mount from
-  // redeeming twice.
-  const qrVoucherHandledRef = useRef(false)
-  useEffect(() => {
-    if (qrVoucherHandledRef.current) return
-    qrVoucherHandledRef.current = true
-    const params = new URLSearchParams(window.location.search)
-    const code = params.get('voucher')?.trim().toUpperCase()
-    if (!code) return
-    params.delete('voucher')
-    const query = params.toString()
-    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`)
-    setVoucherCode(code)
-    setVoucherOpen(true)
-    void redeemCode(code)
-  }, [])
+  async function handleScanPhoto(file: File | undefined) {
+    if (!file) return
+    setVoucherError(undefined)
+    setScanBusy(true)
+    try {
+      const text = await decodeQrPhoto(file)
+      if (!text) {
+        setVoucherError('No QR code found in the photo. Hold the camera closer and try again, or type the code.')
+        return
+      }
+      const code = voucherCodeFromQr(text)
+      if (!code) {
+        setVoucherError("That QR code isn't a voucher.")
+        return
+      }
+      setVoucherCode(code)
+      await redeemCode(code)
+    } catch {
+      setVoucherError("Couldn't read that photo. Try again, or type the code.")
+    } finally {
+      setScanBusy(false)
+    }
+  }
 
   if (status?.blocked) {
     return <BlockedView portalTitle={portalTitle} theme={theme} />
@@ -900,8 +936,37 @@ export function PortalApp() {
 
       <Modal open={voucherOpen} onClose={() => setVoucherOpen(false)} title="Use Voucher">
         <div className="flex flex-col gap-4">
+          <Button
+            variant="secondary"
+            onPress={() => scanInputRef.current?.click()}
+            loading={scanBusy}
+            disabled={voucherBusy}
+          >
+            <span className="flex items-center justify-center gap-2">
+              <CameraIcon className="size-5" />
+              Scan QR Code
+            </span>
+          </Button>
+          <input
+            ref={scanInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              // Cleared so choosing the same photo again still fires onChange.
+              e.target.value = ''
+              void handleScanPhoto(file)
+            }}
+          />
+          <div className="flex items-center gap-3 text-xs uppercase tracking-wider opacity-60">
+            <span className="h-px flex-1 bg-current" />
+            or type the code
+            <span className="h-px flex-1 bg-current" />
+          </div>
           <TextField label="Voucher code" value={voucherCode} onChange={setVoucherCode} error={voucherError} />
-          <Button onPress={handleRedeem} loading={voucherBusy}>
+          <Button onPress={handleRedeem} loading={voucherBusy} disabled={scanBusy}>
             Redeem
           </Button>
         </div>
