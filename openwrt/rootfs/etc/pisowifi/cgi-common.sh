@@ -4,6 +4,8 @@
 # QUERY_STRING / REMOTE_ADDR in the environment per the CGI spec.
 
 . /etc/pisowifi/config.sh
+# One clock reading per request - see now() in config.sh.
+NOW_PINNED="$(date +%s)"
 . /etc/pisowifi/license.sh
 
 # qs_get <name> -> prints the value of QUERY_STRING param <name>.
@@ -67,6 +69,6 @@ esp32_mark_seen() {
 # of missed/slow polls without flapping "online" on every minor hiccup.
 esp32_seen_recently() {
 	[ -f "$ESP32_LAST_SEEN_FILE" ] || { echo 0; return; }
-	last="$(cat "$ESP32_LAST_SEEN_FILE")"
+	read -r last < "$ESP32_LAST_SEEN_FILE"
 	if [ "$(( $(now) - last ))" -le 10 ]; then echo 1; else echo 0; fi
 }

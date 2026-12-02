@@ -75,5 +75,20 @@ fi
 portal_bg=0
 [ -s "$PORTAL_BG_FILE" ] && portal_bg=1
 
-printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s}\n' \
-	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$(relay_is_active)" "$(relay_remaining_secs)" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}"
+# This device's traffic counters (the same nft counters Connected Users
+# shows), so the portal can work out its live download/upload speed from
+# one poll to the next. Only while it's online: they don't move otherwise.
+rx_bytes=0
+tx_bytes=0
+if [ "$remaining" -gt 0 ]; then
+	rx_bytes="$(nft_set_bytes download_bytes | awk -v ip="$REMOTE_ADDR" '$1 == ip { print $2; exit }')"
+	tx_bytes="$(nft_set_bytes upload_bytes | awk -v ip="$REMOTE_ADDR" '$1 == ip { print $2; exit }')"
+fi
+
+# session_pesos: what this session has paid so far, for the "₱10 package" label.
+session_pesos=0
+[ "$remaining" -gt 0 ] && session_pesos="$(echo "${total_pesos:-0}" | tr -cd '0-9')"
+[ -n "$session_pesos" ] || session_pesos=0
+printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s,"session_pesos":%s,"rx_bytes":%s,"tx_bytes":%s}\n' \
+	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$(relay_is_active)" "$(relay_remaining_secs)" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}" \
+	"$session_pesos" "${rx_bytes:-0}" "${tx_bytes:-0}"

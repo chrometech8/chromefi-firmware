@@ -150,6 +150,51 @@ export function GlobeIcon({ className = 'size-[20px]' }: IconProps) {
   )
 }
 
+export function ArrowDownIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <path d="M12 4v15M6 13l6 6 6-6" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function ArrowUpIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <path d="M12 20V5M6 11l6-6 6 6" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function GaugeIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <path d="M4.5 17a8.5 8.5 0 1 1 15 0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <path d="M12 13l4-4" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="12" cy="13" r="1.5" fill="currentColor" />
+    </svg>
+  )
+}
+
+export function LayersIcon({ className = 'size-[20px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <path d="M12 3l9 5-9 5-9-5 9-5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M3 12.5l9 5 9-5M3 17l9 5 9-5" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function GiftIcon({ className = 'size-[20px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <rect x="3" y="8" width="18" height="5" rx="1" stroke="currentColor" strokeWidth="2" />
+      <path d="M5 13v7h14v-7M12 8v12" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M12 8C10 4 6.5 4.5 7 7c.3 1 2.5 1 5 1Zm0 0c2-4 5.5-3.5 5-1-.3 1-2.5 1-5 1Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 export function ChevronIcon({ className = 'size-4' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>

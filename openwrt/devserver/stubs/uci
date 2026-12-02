@@ -77,6 +77,24 @@ def main():
             sys.exit(1)
         return
 
+    if cmd == "show" and rest:
+        # Same output shape and quoting as real uci (config.sh's settings
+        # cache parses it): "cfg.sec=type", then "cfg.sec.opt='value'" with
+        # any ' written as '\'' so the value is shell-safe.
+        cfg, sec, opt = split_path(rest[0])
+        section = load(cfg).get(sec)
+        if section is None or (opt is not None and opt not in section):
+            sys.exit(1)
+        q = lambda v: "'" + str(v).replace("'", "'\\''") + "'"
+        if opt is not None:
+            print(f"{cfg}.{sec}.{opt}={q(section[opt])}")
+            return
+        print(f"{cfg}.{sec}={section.get('_type', cfg)}")
+        for k, v in section.items():
+            if k != "_type":
+                print(f"{cfg}.{sec}.{k}={q(v)}")
+        return
+
     if cmd == "set" and rest:
         path, _, value = rest[0].partition("=")
         cfg, sec, opt = split_path(path)

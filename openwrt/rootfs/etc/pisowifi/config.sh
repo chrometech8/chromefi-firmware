@@ -4,39 +4,92 @@
 # :80 now (home=/www, cgi_prefix=/cgi-bin, both already its stock
 # defaults) - no custom per-app uhttpd instances/ports any more.
 
-RATE_SECONDS_PER_PESO="$(uci -q get pisowifi.settings.rate_seconds_per_peso)"
-CLAIM_WINDOW_SECS="$(uci -q get pisowifi.settings.claim_window_secs)"
-ESP32_IP="$(uci -q get pisowifi.settings.esp32_ip)"
-ESP32_MAC="$(uci -q get pisowifi.settings.esp32_mac)"
-SHARED_SECRET="$(uci -q get pisowifi.settings.shared_secret)"
-PORTAL_TITLE="$(uci -q get pisowifi.settings.portal_title)"
-ADMIN_PASSWORD_HASH="$(uci -q get pisowifi.settings.admin_password_hash)"
-COINSLOT_ENABLED="$(uci -q get pisowifi.settings.coinslot_enabled)"
-ESP32_COIN_PIN="$(uci -q get pisowifi.settings.esp32_coin_pin)"
-ESP32_RELAY_PIN="$(uci -q get pisowifi.settings.esp32_relay_pin)"
-RELAY_ACTIVE_WINDOW_SECS="$(uci -q get pisowifi.settings.relay_active_window_secs)"
+# --- Settings, read once and cached in RAM ----------------------------------
+# Every CGI request sources this file. Reading each option with its own
+# `uci get` cost ~17 process launches - about 250 ms per request on the
+# CF-EW71's MIPS CPU, more than half of what the portal's status poll took.
+# Instead one `uci show` dumps pisowifi.settings (+ the guest SSID) into
+# SETTINGS_CACHE as shell assignments (`_s_<option>='value'`; uci quotes
+# values shell-safely), and later requests just source that file.
+#
+# The cache is trusted only while it is strictly newer than both config
+# files, and it is stamped with the time from BEFORE uci was read - so a
+# commit landing while (or in the same second as) the cache is built always
+# makes it stale, never leaves stale values looking current. Uncommitted
+# `uci set`s (a non-empty change file in /tmp/.uci - commit leaves an empty
+# one behind) bypass the cache entirely.
+SETTINGS_CACHE="/tmp/pisowifi/settings.cache"
+settings_load() {
+	if [ -s "$SETTINGS_CACHE" ] && [ /etc/config/pisowifi -ot "$SETTINGS_CACHE" ] &&
+		[ /etc/config/wireless -ot "$SETTINGS_CACHE" ] &&
+		[ ! -s /tmp/.uci/pisowifi ] && [ ! -s /tmp/.uci/wireless ]; then
+		. "$SETTINGS_CACHE"
+		return
+	fi
+	mkdir -p /tmp/pisowifi
+	_sl_tmp="$SETTINGS_CACHE.$$"
+	# Root-only: it holds the shared secret and the admin password hash.
+	_sl_umask="$(umask)"
+	umask 077
+	: > "$_sl_tmp.stamp"
+	{ uci -q show pisowifi.settings; uci -q show wireless.guest.ssid; } |
+		sed -n "s/^pisowifi\.settings\.\([a-z0-9_]*\)=\('.*'\)$/_s_\1=\2/p
+			s/^wireless\.guest\.ssid=\('.*'\)$/_s_guest_ssid=\1/p" > "$_sl_tmp"
+	umask "$_sl_umask"
+	. "$_sl_tmp"
+	if [ -s /tmp/.uci/pisowifi ] || [ -s /tmp/.uci/wireless ]; then
+		rm -f "$_sl_tmp" "$_sl_tmp.stamp" # includes staged values: don't keep
+	else
+		touch -r "$_sl_tmp.stamp" "$_sl_tmp" && mv -f "$_sl_tmp" "$SETTINGS_CACHE"
+		rm -f "$_sl_tmp" "$_sl_tmp.stamp"
+	fi
+}
+# cfg_read <var> <option>: sets <var> to pisowifi.settings.<option>, from the
+# cache - unless this shell has written settings itself (cfg_dirty), in
+# which case uci is asked so the shell sees its own uncommitted writes.
+cfg_read() {
+	if [ -n "$_cfg_dirty" ]; then
+		eval "$1=\"\$(uci -q get pisowifi.settings.$2)\""
+	else
+		eval "$1=\"\${_s_$2}\""
+	fi
+}
+cfg_dirty() { _cfg_dirty=1; }
+settings_load
+
+RATE_SECONDS_PER_PESO="$_s_rate_seconds_per_peso"
+CLAIM_WINDOW_SECS="$_s_claim_window_secs"
+ESP32_IP="$_s_esp32_ip"
+ESP32_MAC="$_s_esp32_mac"
+SHARED_SECRET="$_s_shared_secret"
+PORTAL_TITLE="$_s_portal_title"
+ADMIN_PASSWORD_HASH="$_s_admin_password_hash"
+COINSLOT_ENABLED="$_s_coinslot_enabled"
+ESP32_COIN_PIN="$_s_esp32_coin_pin"
+ESP32_RELAY_PIN="$_s_esp32_relay_pin"
+RELAY_ACTIVE_WINDOW_SECS="$_s_relay_active_window_secs"
 # Single source of truth is the wireless config itself (wireless.guest),
 # not a copy in here - the admin dashboard's "WiFi Network Name" setting
 # reads/writes that uci section directly. Never wireless.esp32mgmt: that
 # network is fixed and the dashboard never touches it.
-GUEST_SSID="$(uci -q get wireless.guest.ssid)"
+GUEST_SSID="$_s_guest_ssid"
 # One of: cyan, violet, emerald, sunset - must match frontend/src/themes.ts.
 # Applied to both the client portal (reads this via cgi-bin/status, no
 # admin auth needed) and the admin dashboard (via get-settings).
-THEME="$(uci -q get pisowifi.settings.theme)"
+THEME="$_s_theme"
 # Bumped by cgi-bin/upload-portal-bg and cgi-bin/remove-portal-bg - lets
 # the portal cache-bust its <img> request for cgi-bin/portal-bg whenever
 # the vendo owner changes the image, without needing a fresh filename.
-PORTAL_BG_V="$(uci -q get pisowifi.settings.portal_bg_v)"
+PORTAL_BG_V="$_s_portal_bg_v"
 # Base URL of the ChromeFi Manager licenses API - used by cgi-bin/
 # activate-license and license-check.sh. Real default lives in
 # rootfs/etc/config/pisowifi; this fallback only matters if that option is
 # ever unset by hand.
-LICENSE_SERVER_URL="$(uci -q get pisowifi.settings.license_server_url)"
+LICENSE_SERVER_URL="$_s_license_server_url"
 # Public "latest published firmware" endpoint - used by cgi-bin/
 # check-firmware-update and apply-firmware-update. Same real-default/
 # fallback split as LICENSE_SERVER_URL above.
-FIRMWARE_UPDATE_CHECK_URL="$(uci -q get pisowifi.settings.firmware_update_check_url)"
+FIRMWARE_UPDATE_CHECK_URL="$_s_firmware_update_check_url"
 
 : "${RATE_SECONDS_PER_PESO:=3600}"
 : "${CLAIM_WINDOW_SECS:=90}"
@@ -85,6 +138,33 @@ RATES_FILE="$DATA_DIR/rates.txt"
 # the system at all. Persistent (an admin policy decision, not session
 # state) and mirrored live into the nft "blocked" set by gen-nft.sh.
 BLOCKED_FILE="$DATA_DIR/blocked_macs.txt"
+# Scheduled promos - format next to campaigns_active() below.
+CAMPAIGNS_FILE="$DATA_DIR/campaigns.txt"
+# Optional banner per campaign, "<id>.jpg", shown on the portal while it runs.
+CAMPAIGN_IMG_DIR="$DATA_DIR/campaign_images"
+
+# " <id>:<version> ..." for every campaign with an image; the version (file
+# time) changes the image URL whenever the owner uploads a new one.
+campaign_images() {
+	printf ' '
+	for _ci_f in "$CAMPAIGN_IMG_DIR"/*.jpg; do
+		[ -s "$_ci_f" ] || continue
+		_ci_id="${_ci_f##*/}"
+		_ci_id="${_ci_id%.jpg}"
+		printf '%s:%s ' "$_ci_id" "$(date -r "$_ci_f" +%s 2>/dev/null || echo 1)"
+	done
+}
+# Data Usage history, written by usage-sample.sh (cron, every 5 minutes):
+#   USAGE_HOURLY_FILE  "<hour epoch> <wan rx bytes> <wan tx bytes>", one line
+#                      per finished hour, ~400 days kept
+#   USAGE_DEVICES_FILE "<local day start epoch> <mac> <down> <up>", ~31 days
+#   USAGE_PLAN_FILE    "<plan mbps> <monthly cap GB>" the owner entered (0 = not set)
+# The hour in progress lives in USAGE_STATE_DIR (RAM) and only reaches flash
+# when the hour ends, to keep flash writes down.
+USAGE_HOURLY_FILE="$DATA_DIR/usage_hourly.txt"
+USAGE_DEVICES_FILE="$DATA_DIR/usage_devices.txt"
+USAGE_PLAN_FILE="$DATA_DIR/usage_plan.txt"
+USAGE_STATE_DIR="/tmp/pisowifi/usage"
 # Optional vendo-owner-uploaded background image for the client portal's
 # landing page header (logo/title/Internet pill band only - see
 # cgi-bin/portal-bg). Client-side resized/compressed before upload, so
@@ -101,13 +181,22 @@ PAUSED_SESSIONS_FILE="$DATA_DIR/paused_sessions.txt"
 # session resumes at its voucher speed. See set_voucher_speed().
 VSPEED_DIR="$DATA_DIR/vspeed"
 
-mkdir -p "$SESSIONS_DIR" "$DATA_DIR" "$VSPEED_DIR"
-touch "$TRANSACTIONS_LOG" "$VOUCHERS_FILE" "$BLOCKED_FILE" "$PAUSED_SESSIONS_FILE"
+# Only launch mkdir/touch when something is actually missing - this runs on
+# every request, and each process launch costs ~10 ms on this CPU.
+[ -d "$SESSIONS_DIR" ] && [ -d "$DATA_DIR" ] && [ -d "$VSPEED_DIR" ] ||
+	mkdir -p "$SESSIONS_DIR" "$DATA_DIR" "$VSPEED_DIR"
+for _f in "$TRANSACTIONS_LOG" "$VOUCHERS_FILE" "$BLOCKED_FILE" "$PAUSED_SESSIONS_FILE"; do
+	[ -e "$_f" ] || : >> "$_f"
+done
 if [ ! -s "$RATES_FILE" ]; then
 	printf '5 30 5\n10 60 10\n20 120 20\n' > "$RATES_FILE"
 fi
 
-now() { date +%s; }
+# NOW_PINNED: set once per CGI request by cgi-common.sh, so one request sees
+# one consistent time and skips launching date(1) for every helper that asks
+# (status alone asked ~6 times). Long-running scripts (daemon, cron) leave
+# it unset and get the live clock.
+now() { if [ -n "$NOW_PINNED" ]; then echo "$NOW_PINNED"; else date +%s; fi; }
 
 # Extends (or starts) the relay-active window - called when a customer
 # taps "Insert Coins" on the portal, and again on every accepted coin so
@@ -120,7 +209,7 @@ activate_relay() {
 # the ESP32 itself (esp32-poll), not by anything else.
 relay_is_active() {
 	if [ -f "$RELAY_ACTIVE_FILE" ]; then
-		expiry="$(cat "$RELAY_ACTIVE_FILE")"
+		read -r expiry < "$RELAY_ACTIVE_FILE"
 		[ "$expiry" -gt "$(now)" ] && { echo 1; return; }
 	fi
 	echo 0
@@ -131,7 +220,7 @@ relay_is_active() {
 # resets whenever a new coin pushes the window back out.
 relay_remaining_secs() {
 	if [ -f "$RELAY_ACTIVE_FILE" ]; then
-		expiry="$(cat "$RELAY_ACTIVE_FILE")"
+		read -r expiry < "$RELAY_ACTIVE_FILE"
 		remaining=$(( expiry - $(now) ))
 		[ "$remaining" -gt 0 ] && { echo "$remaining"; return; }
 	fi
@@ -151,6 +240,75 @@ session_read() {
 # lookup used for the speed tier instead.
 minutes_for_amount() {
 	awk -v amt="$1" '$1==amt { print $2; found=1 } END { if (!found) print 0 }' "$RATES_FILE"
+}
+
+# Campaigns (admin: Campaign Management) - promos that give more minutes
+# for a coin amount on a schedule. One per line in CAMPAIGNS_FILE:
+#   <id>|<enabled 0/1>|<start YYYY-MM-DD or ''>|<end YYYY-MM-DD or ''>|
+#   <days: weekday digits, 0=Sun>|<from HH:MM>|<to HH:MM>|<rules>|<name>
+# rules is "<pesos>:<minutes>,..." e.g. "5:60,10:180". from == to means
+# all day; to earlier than from runs overnight, and the hours after
+# midnight belong to the day the window opened (a Friday 10 PM-2 AM promo
+# still runs at 1 AM Saturday). Dates and days use the router's local time.
+
+# Prints "<id>|<name>|<rules>|<to HH:MM, '' if all day>" for each campaign
+# running now.
+campaigns_active() {
+	[ -s "$CAMPAIGNS_FILE" ] || return 0
+	awk -F'|' \
+		-v today="$(date '+%Y-%m-%d %w %H %M')" \
+		-v yday="$(date -d "@$(( $(date +%s) - 86400 ))" '+%Y-%m-%d %w' 2>/dev/null)" '
+		function hm(s,    p) { split(s, p, ":"); return p[1] * 60 + p[2] }
+		BEGIN {
+			split(today, t, " "); tdate = t[1]; twd = t[2]; tod = t[3] * 60 + t[4]
+			split(yday, y, " "); ydate = y[1]; ywd = y[2]
+		}
+		$2 != "1" { next }
+		{
+			s = hm($6); e = hm($7)
+			if (s == e) { d = tdate; wd = twd }
+			else if (s < e) { if (tod < s || tod >= e) next; d = tdate; wd = twd }
+			else if (tod >= s) { d = tdate; wd = twd }
+			else if (tod < e && ydate != "") { d = ydate; wd = ywd }
+			else next
+			if (index($5, wd) == 0) next
+			if ($3 != "" && d < $3) next
+			if ($4 != "" && d > $4) next
+			print $1 "|" $9 "|" $8 "|" (s == e ? "" : $7)
+		}
+	' "$CAMPAIGNS_FILE"
+}
+
+# "<minutes> <campaign id>" from the running campaign that gives the most
+# minutes for this coin amount, or nothing if none covers it.
+campaign_for_amount() {
+	campaigns_active | awk -F'|' -v amt="$1" '
+		{
+			n = split($3, rules, ",")
+			for (i = 1; i <= n; i++) {
+				split(rules[i], r, ":")
+				if (r[1] == amt && r[2] + 0 > best) { best = r[2] + 0; id = $1 }
+			}
+		}
+		END { if (best > 0) print best, id }
+	'
+}
+
+# Seconds a single coin of this amount buys right now, and the campaign
+# behind it: "<secs> <campaign id or ->". Campaign first, then the exact
+# WiFi rate, then the flat per-peso fallback.
+coin_value_now() {
+	set -- "$1" $(campaign_for_amount "$1")
+	if [ -n "$2" ]; then
+		echo "$(( $2 * 60 )) $3"
+		return
+	fi
+	_cv_min="$(minutes_for_amount "$1")"
+	if [ "$_cv_min" -gt 0 ]; then
+		echo "$(( _cv_min * 60 )) -"
+	else
+		echo "$(( $1 * RATE_SECONDS_PER_PESO )) -"
+	fi
 }
 
 # Given a cumulative pesos-paid total, prints "<amount> <minutes> <mbps>"
@@ -342,14 +500,13 @@ commit_pending_coins() {
 
 	added=0
 	batch_pesos=0
-	while read -r amount; do
+	# Lines are "<amount> <secs> <campaign>" (credit fixes the value when the
+	# coin drops, so a promo ending before "Done Paying" still honours it);
+	# a bare "<amount>" from an older build is valued now instead.
+	while read -r amount coin_secs _; do
 		[ -z "$amount" ] && continue
-		exact_minutes="$(minutes_for_amount "$amount")"
-		if [ "$exact_minutes" -gt 0 ]; then
-			added=$(( added + exact_minutes * 60 ))
-		else
-			added=$(( added + amount * RATE_SECONDS_PER_PESO ))
-		fi
+		case "$coin_secs" in ''|*[!0-9]*) set -- $(coin_value_now "$amount"); coin_secs="$1" ;; esac
+		added=$(( added + coin_secs ))
 		batch_pesos=$(( batch_pesos + amount ))
 	done < "$PENDING_COINS_FILE"
 

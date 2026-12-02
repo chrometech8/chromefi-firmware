@@ -1,0 +1,171 @@
+#!/bin/sh
+# Admin: everything the owner dashboard shows, in one response, so the
+# router answers one request per refresh instead of one per panel.
+#
+# Revenue/sessions come from one awk pass over TRANSACTIONS_LOG:
+#   "<epoch> coin <mac> <pesos> <added_secs>"
+#   "<epoch> voucher <mac> <code> <added_secs>"
+# Days and hours are the router's LOCAL time (its timezone setting), so
+# "today" matches the owner's wall clock. The page derives weeks, months,
+# growth and best day from the daily arrays.
+#
+# Sessions are rebuilt from the log: a payment while a device still has
+# time extends its session, otherwise it starts a new one. Pauses and
+# admin "End Session" aren't in the log, so session lengths and peak
+# users are close estimates, not exact.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+now_ts="$(now)"
+tz="$(date +%z 2>/dev/null)"
+case "$tz" in [+-][0-9][0-9][0-9][0-9]) ;; *) tz="+0000" ;; esac
+
+active_now=0
+for f in "$SESSIONS_DIR"/*; do
+	[ -e "$f" ] || continue
+	read -r expiry _ < "$f"
+	[ $(( expiry - now_ts )) -gt 0 ] && active_now=$((active_now + 1))
+done
+
+json_header
+printf '{"status":"ok","now":%s,"active_now":%s,' "$now_ts" "$active_now"
+
+# --- revenue, sessions, vouchers -------------------------------------
+awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_FILE" '
+	function arr(a, n,    i, s) {
+		s = ""
+		for (i = 0; i < n; i++) s = s (i ? "," : "") (a[i] + 0)
+		return "[" s "]"
+	}
+	BEGIN {
+		off = (substr(tz, 1, 1) == "-" ? -1 : 1) * (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60)
+		today = int((now + off) / 86400)
+		day_start = today * 86400 - off
+		now_tod = (now + off) % 86400
+		DAYS = 366
+		nsess = 0
+	}
+	FILENAME == rates {
+		if ($1 != "") price_for_secs[$2 * 60] = $1
+		next
+	}
+	FILENAME == vouchers {
+		if ($1 == "" || $4 != "0") next
+		mbps = ($6 ~ /^[0-9]+$/) ? $6 + 0 : 0
+		key = $2 " " mbps
+		if (!(key in inv)) { inv_keys[ninv++] = key }
+		inv[key]++
+		next
+	}
+	{
+		t = $1 + 0; src = $2; mac = $3; secs = $5 + 0
+		if (t <= 0) next
+		if (first == 0 || t < first) first = t
+		d = today - int((t + off) / 86400)
+		tod = (t + off) % 86400
+		h = int(tod / 3600)
+
+		if (src == "coin") {
+			pesos = $4 + 0
+			total += pesos; coin_total_tx++
+			if (d >= 0 && d < DAYS) { rev[d] += pesos; ctx[d]++ }
+			if (d == 0) { hrev[h] += pesos; htx[h]++ }
+			if (d == 1 && tod <= now_tod) yest_same += pesos
+			if (d >= 0 && d < 30) {
+				hod_rev[h] += pesos; hod_tx[h]++
+				if (!(pesos in den_rev)) den_keys[nden++] = pesos
+				den_rev[pesos] += pesos; den_cnt[pesos]++
+			}
+		} else if (src == "voucher") {
+			val = (secs in price_for_secs) ? price_for_secs[secs] : 0
+			if (d >= 0 && d < DAYS) { vtx[d]++; vval[d] += val }
+			if (d == 0) htx[h]++
+			if (d >= 0 && d < 30) { hod_tx[h]++; v30++; v30_val += val }
+		}
+
+		# Session rebuild (see header comment).
+		if ((mac in cur) && send[cur[mac]] > t) {
+			send[cur[mac]] += secs
+		} else {
+			cur[mac] = nsess; sst[nsess] = t; send[nsess] = t + secs
+			if (d >= 0 && d < DAYS) sess[d]++
+			nsess++
+		}
+	}
+	END {
+		# Concurrent users per minute today, for peak users (today and per hour).
+		for (n = 0; n < nsess; n++) {
+			a = sst[n]; b = send[n]
+			if (b > now) b = now
+			if (now - sst[n] < 30 * 86400 && send[n] > sst[n]) {
+				dur_sum += (send[n] < now ? send[n] : now) - sst[n]; dur_n++
+			}
+			if (b <= day_start) continue
+			if (a < day_start) a = day_start
+			for (m = int((a - day_start) / 60); m <= int((b - 1 - day_start) / 60); m++) {
+				conc[m]++
+				if (conc[m] > peak) peak = conc[m]
+				hh = int(m / 60)
+				if (conc[m] > hpeak[hh]) hpeak[hh] = conc[m]
+			}
+		}
+
+		printf "\"tz_offset\":%d,\"today_start\":%d,\"total_revenue\":%d,\"first_epoch\":%d,", off, day_start, total, first
+		printf "\"yesterday_same_time\":%d,\"peak_today\":%d,\"avg_session_secs\":%d,", yest_same, peak, (dur_n ? dur_sum / dur_n : 0)
+		printf "\"vouchers_30d\":%d,\"voucher_value_30d\":%d,", v30, v30_val
+		printf "\"daily\":{\"revenue\":%s,\"coin_tx\":%s,\"voucher_tx\":%s,\"voucher_value\":%s,\"sessions\":%s},", \
+			arr(rev, DAYS), arr(ctx, DAYS), arr(vtx, DAYS), arr(vval, DAYS), arr(sess, DAYS)
+		printf "\"hourly_today\":{\"revenue\":%s,\"tx\":%s,\"peak_users\":%s},", arr(hrev, 24), arr(htx, 24), arr(hpeak, 24)
+		printf "\"hour_of_day_30d\":{\"revenue\":%s,\"tx\":%s},", arr(hod_rev, 24), arr(hod_tx, 24)
+
+		printf "\"coin_denominations_30d\":["
+		for (i = 0; i < nden; i++) {
+			k = den_keys[i]
+			printf "%s{\"pesos\":%d,\"count\":%d,\"revenue\":%d}", (i ? "," : ""), k, den_cnt[k], den_rev[k]
+		}
+		printf "],\"voucher_stock\":["
+		for (i = 0; i < ninv; i++) {
+			split(inv_keys[i], kk, " ")
+			p = (kk[1] in price_for_secs) ? price_for_secs[kk[1]] : 0
+			printf "%s{\"seconds\":%d,\"mbps\":%d,\"price\":%d,\"count\":%d}", (i ? "," : ""), kk[1], kk[2], p, inv[inv_keys[i]]
+		}
+		printf "],"
+	}
+' "$RATES_FILE" "$VOUCHERS_FILE" "$TRANSACTIONS_LOG"
+
+# --- machine health -------------------------------------------------
+uptime_secs="$(awk '{print int($1)}' /proc/uptime 2>/dev/null)"
+mem_used_pct="$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{print (t ? int((t-a)*100/t) : 0)}' /proc/meminfo 2>/dev/null)"
+df_line="$(df /overlay 2>/dev/null | awk 'NR==2')"
+[ -z "$df_line" ] && df_line="$(df / 2>/dev/null | awk 'NR==2')"
+flash_used_pct="$(echo "$df_line" | awk '{print ($2 ? int($3*100/$2) : 0)}')"
+cpu_load="$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+
+wan_up=false
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up=true
+portal_up=false
+nft list table inet pisowifi >/dev/null 2>&1 && portal_up=true
+wifi_up=false
+[ "$(iw dev 2>/dev/null | grep -c 'type AP')" -gt 0 ] && wifi_up=true
+coinslot_online=false
+[ "$(esp32_seen_recently)" = "1" ] && coinslot_online=true
+coinslot_enabled=false
+[ "$COINSLOT_ENABLED" = "1" ] && coinslot_enabled=true
+
+wan_if="$(resolve_wan_iface)"
+wan_rx=0; wan_tx=0
+if [ -n "$wan_if" ] && [ -r "/sys/class/net/$wan_if/statistics/rx_bytes" ]; then
+	wan_rx="$(cat "/sys/class/net/$wan_if/statistics/rx_bytes")"
+	wan_tx="$(cat "/sys/class/net/$wan_if/statistics/tx_bytes")"
+fi
+
+license="$(license_state)"
+license_checked="$(uci -q get pisowifi.settings.license_last_checked_at)"
+case "$license_checked" in ''|*[!0-9]*) license_checked=0 ;; esac
+version="$(cat /etc/chromefi-version 2>/dev/null)"
+
+printf '"health":{"uptime_secs":%s,"mem_used_pct":%s,"flash_used_pct":%s,"cpu_load":"%s","wan_up":%s,"portal_up":%s,"wifi_up":%s,"coinslot_online":%s,"coinslot_enabled":%s,"license":"%s","license_checked_at":%s,"version":"%s"},' \
+	"${uptime_secs:-0}" "${mem_used_pct:-0}" "${flash_used_pct:-0}" "${cpu_load:-0}" "$wan_up" "$portal_up" "$wifi_up" \
+	"$coinslot_online" "$coinslot_enabled" "$license" "$license_checked" "${version:-unknown}"
+printf '"data":{"wan_rx_bytes":%s,"wan_tx_bytes":%s}}\n' "${wan_rx:-0}" "${wan_tx:-0}"

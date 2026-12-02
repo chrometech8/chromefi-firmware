@@ -21,12 +21,32 @@ export type PortalStatus = {
   mbps: number
   coin_count: number
   coin_pesos: number
+  /** Pesos paid into the session running now (0 if none, or a voucher-only session). */
+  session_pesos: number
+  /** This device's download/upload byte counters while online (0 otherwise),
+   * for working out live speed between polls. */
+  rx_bytes: number
+  tx_bytes: number
 }
 
 export type PortalRate = { amount: number; minutes: number; mbps: number }
 
 export const getStatus = () => apiJson<PortalStatus>(apiGet('status'))
-export const getPortalRates = () => apiJson<{ rates: PortalRate[] }>(apiGet('portal-rates'))
+/** A promo running now: minutes per coin instead of the rate; until is
+ * "HH:MM" router time, '' when it runs all day. */
+export type PortalPromo = {
+  id: number
+  name: string
+  until: string
+  rules: { amount: number; minutes: number }[]
+  /** Banner version; 0 = no banner (the portal draws a promo card instead). */
+  image_v?: number
+}
+
+/** popular: the coin amount bought most in the last 30 days (0 = none yet). */
+export const getPortalRates = () =>
+  apiJson<{ rates: PortalRate[]; promos?: PortalPromo[]; popular?: number }>(apiGet('portal-rates'))
+export const promoImageUrl = (p: PortalPromo) => `/cgi-bin/campaign-image?id=${p.id}&v=${p.image_v}`
 export const claim = () => apiJson<{}>(apiGet('claim'))
 export const activateCoinslot = () => apiJson<{ active_secs: number }>(apiPost('activate-coinslot'))
 export const donePaying = () => apiJson<{ remaining_secs: number }>(apiPost('done-paying'))

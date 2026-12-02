@@ -29,7 +29,10 @@ export function PortalShell({ theme = DEFAULT_THEME, children }: { theme?: Theme
         style={{ background: `radial-gradient(ellipse at bottom, ${theme.accent}40, transparent 70%)` }}
       />
 
-      <div className="relative flex min-h-dvh flex-col items-center justify-center px-4 py-10">{children}</div>
+      {/* justify-center-safe: centred when it fits, top-aligned when the page
+          is taller than the screen (plain centring pushes the top of a tall
+          page off-screen, where it can't be scrolled back to). */}
+      <div className="relative flex min-h-dvh flex-col items-center justify-center-safe px-4 py-[40px]">{children}</div>
     </div>
   )
 }

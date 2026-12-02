@@ -1,0 +1,201 @@
+#!/bin/sh
+# Admin: Campaign Management. Format of CAMPAIGNS_FILE and how a campaign
+# prices a coin: config.sh, next to campaigns_active().
+#   GET  -> every campaign, whether it's running now, and its performance
+#           (coin payments it priced, their revenue and minutes given).
+#   POST {"action":"save","id":N or 0,"name":"..","enabled":0|1,
+#         "start_date":"YYYY-MM-DD"|"","end_date":..,"days":"0123456",
+#         "start_time":"HH:MM","end_time":"HH:MM","rules":"5:60,10:180"}
+#   POST {"action":"toggle","id":N,"enabled":0|1}
+#   POST {"action":"delete","id":N}
+#   POST ?id=N with Content-Type image/jpeg -> the campaign's portal banner
+#        (raw bytes, already resized by the admin page; max 1MB)
+#   POST {"action":"remove-image","id":N}
+# Banners are served to the portal by cgi-bin/campaign-image.
+# Past payments keep their campaign id in the log, so deleting a campaign
+# doesn't change revenue totals; its own performance just stops showing.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+list_json() {
+	active_ids="$(campaigns_active | cut -d'|' -f1 | tr '\n' ' ')"
+	json_header
+	printf '{"status":"ok","campaigns":['
+	[ -f "$CAMPAIGNS_FILE" ] && awk -F'|' -v active=" $active_ids " -v txlog="$TRANSACTIONS_LOG" -v imgs="$(campaign_images)" '
+		BEGIN {
+			n = split(imgs, im, " ")
+			for (i = 1; i <= n; i++) { split(im[i], p, ":"); img[p[1]] = p[2] }
+			while ((getline line < txlog) > 0) {
+				split(line, f, " ")
+				if (f[2] != "coin" || f[6] == "" || f[6] == "-") continue
+				cnt[f[6]]++; rev[f[6]] += f[4]; secs[f[6]] += f[5]
+				if (f[1] + 0 > last[f[6]]) last[f[6]] = f[1] + 0
+			}
+		}
+		$1 == "" { next }
+		{
+			n = split($8, rules, ",")
+			rj = ""
+			for (i = 1; i <= n; i++) {
+				split(rules[i], r, ":")
+				rj = rj (i > 1 ? "," : "") "{\"amount\":" r[1] + 0 ",\"minutes\":" r[2] + 0 "}"
+			}
+			id = $1
+			printf "%s{\"id\":%d,\"name\":\"%s\",\"enabled\":%s,\"start_date\":\"%s\",\"end_date\":\"%s\",\"days\":\"%s\",\"start_time\":\"%s\",\"end_time\":\"%s\",\"rules\":[%s],\"active\":%s,\"payments\":%d,\"revenue\":%d,\"seconds_given\":%d,\"last_used\":%d,\"image_v\":%d}", \
+				(out++ ? "," : ""), id, $9, ($2 == "1" ? "true" : "false"), $3, $4, $5, $6, $7, rj, \
+				(index(active, " " id " ") ? "true" : "false"), cnt[id], rev[id], secs[id], last[id], img[id]
+		}
+	' "$CAMPAIGNS_FILE"
+	printf ']}\n'
+}
+
+if [ "$REQUEST_METHOD" = "GET" ]; then
+	# ?image=N: the banner itself, running or not (the public campaign-image
+	# only serves running campaigns' banners).
+	img_id="$(qs_get image)"
+	case "$img_id" in
+	'') list_json ;;
+	*[!0-9]*) fail "campaign not found" ;;
+	*)
+		if [ -s "$CAMPAIGN_IMG_DIR/$img_id.jpg" ]; then
+			printf 'Content-Type: image/jpeg\r\nCache-Control: private, max-age=86400\r\n\r\n'
+			cat "$CAMPAIGN_IMG_DIR/$img_id.jpg"
+		else
+			printf 'Status: 404 Not Found\r\nContent-Type: text/plain\r\n\r\nno banner\n'
+		fi
+		;;
+	esac
+	exit 0
+fi
+
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+exists() { [ "$1" -gt 0 ] && [ -f "$CAMPAIGNS_FILE" ] && awk -F'|' -v id="$1" '$1 == id { f = 1 } END { exit !f }' "$CAMPAIGNS_FILE"; }
+
+content_length="${CONTENT_LENGTH:-0}"
+case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
+
+# A banner upload: the body is the JPEG itself, the id is in the query.
+case "$CONTENT_TYPE" in
+image/jpeg*)
+	id="$(qs_get id | sed 's/^0*//')"
+	case "$id" in ''|*[!0-9]*) fail "campaign not found" ;; esac
+	[ "${#id}" -le 6 ] && exists "$id" || fail "campaign not found"
+	[ "$content_length" -gt 0 ] || fail "no image provided"
+	[ "$content_length" -le 1048576 ] || fail "image too large (max 1MB)"
+	mkdir -p "$CAMPAIGN_IMG_DIR"
+	if ! head -c "$content_length" > "$CAMPAIGN_IMG_DIR/$id.jpg.tmp" || [ ! -s "$CAMPAIGN_IMG_DIR/$id.jpg.tmp" ]; then
+		rm -f "$CAMPAIGN_IMG_DIR/$id.jpg.tmp"
+		fail "could not read image"
+	fi
+	mv "$CAMPAIGN_IMG_DIR/$id.jpg.tmp" "$CAMPAIGN_IMG_DIR/$id.jpg"
+	list_json
+	exit 0
+	;;
+esac
+
+body="$(head -c "$content_length")"
+str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p"; }
+num() { echo "$body" | sed -n "s/.*\"$1\" *: *\([0-9][0-9]*\).*/\1/p"; }
+action="$(str action)"
+id="$(num id | sed 's/^0*//')"
+case "$id" in ''|*[!0-9]*) id=0 ;; esac
+[ "${#id}" -le 6 ] || id=0
+
+# Rewrites CAMPAIGNS_FILE through awk: $1 = id to act on, $2 = replacement
+# line ('' deletes it, 'toggle:0|1' only flips enabled).
+rewrite() {
+	awk -F'|' -v OFS='|' -v id="$1" -v repl="$2" '
+		$1 == id {
+			if (repl == "") next
+			if (repl ~ /^toggle:/) { $2 = substr(repl, 8); print; next }
+			print repl; next
+		}
+		$1 != "" { print }
+	' "$CAMPAIGNS_FILE" > "$CAMPAIGNS_FILE.tmp" && mv "$CAMPAIGNS_FILE.tmp" "$CAMPAIGNS_FILE"
+}
+
+case "$action" in
+delete)
+	exists "$id" || fail "campaign not found"
+	rewrite "$id" ""
+	rm -f "$CAMPAIGN_IMG_DIR/$id.jpg"
+	list_json
+	exit 0
+	;;
+remove-image)
+	exists "$id" || fail "campaign not found"
+	rm -f "$CAMPAIGN_IMG_DIR/$id.jpg"
+	list_json
+	exit 0
+	;;
+toggle)
+	exists "$id" || fail "campaign not found"
+	enabled="$(num enabled)"
+	[ "$enabled" = "1" ] || enabled=0
+	rewrite "$id" "toggle:$enabled"
+	list_json
+	exit 0
+	;;
+save) ;;
+*) fail "unknown action" ;;
+esac
+
+# --- save: validate every field before touching the file ---
+# Names can't carry the file's separator, quotes, backslashes or control
+# characters (they'd break the file or the JSON); anything else is kept.
+name="$(str name | tr -d '|"\\' | tr -d '\000-\037' | sed 's/^ *//; s/ *$//')"
+[ -n "$name" ] || fail "give the campaign a name"
+# Bytes, not letters: allows ~40 letters, or fewer with emoji/₱.
+[ "${#name}" -le 60 ] || fail "keep the name shorter (about 40 letters at most)"
+
+enabled="$(num enabled)"
+[ "$enabled" = "1" ] || enabled=0
+
+start_date="$(str start_date)"
+end_date="$(str end_date)"
+is_date() { [ -z "$1" ] || echo "$1" | grep -qE '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'; }
+is_date "$start_date" || fail "start date must be YYYY-MM-DD"
+is_date "$end_date" || fail "end date must be YYYY-MM-DD"
+if [ -n "$start_date" ] && [ -n "$end_date" ] \
+	&& [ "$(printf '%s\n%s\n' "$start_date" "$end_date" | sort | head -n 1)" != "$start_date" ]; then
+	fail "the end date is before the start date"
+fi
+
+# Weekday digits 0 (Sun) to 6, each once, in order.
+days="$(str days | awk '{ for (i = 0; i <= 6; i++) if (index($0, i)) s = s i; print s }')"
+[ -n "$days" ] || fail "pick at least one day"
+
+start_time="$(str start_time)"
+end_time="$(str end_time)"
+is_time() { echo "$1" | grep -qE '^([01][0-9]|2[0-3]):[0-5][0-9]$'; }
+is_time "$start_time" || fail "start time must be HH:MM"
+is_time "$end_time" || fail "end time must be HH:MM"
+
+rules="$(str rules)"
+echo "$rules" | grep -qE '^[0-9]{1,4}:[0-9]{1,5}(,[0-9]{1,4}:[0-9]{1,5}){0,9}$' \
+	|| fail "add at least one coin amount and its minutes (up to 10)"
+bad="$(echo "$rules" | tr ',' '\n' | awk -F: '$1 + 0 < 1 || $1 + 0 > 1000 || $2 + 0 < 1 || $2 + 0 > 10080 { print }')"
+[ -z "$bad" ] || fail "coin amounts must be 1-1000 pesos and minutes 1-10080 (7 days)"
+dups="$(echo "$rules" | tr ',' '\n' | cut -d: -f1 | sed 's/^0*//' | sort | uniq -d)"
+[ -z "$dups" ] || fail "each coin amount can appear only once"
+# Normalized: no leading zeros (sh arithmetic and awk both see 08 oddly).
+rules="$(echo "$rules" | tr ',' '\n' | awk -F: '{ printf "%s%d:%d", (NR > 1 ? "," : ""), $1, $2 }')"
+
+touch "$CAMPAIGNS_FILE"
+if [ "$id" -gt 0 ]; then
+	exists "$id" || fail "campaign not found"
+	rewrite "$id" "$id|$enabled|$start_date|$end_date|$days|$start_time|$end_time|$rules|$name"
+else
+	[ "$(grep -c . "$CAMPAIGNS_FILE")" -lt 50 ] || fail "up to 50 campaigns - delete an old one first"
+	id="$(awk -F'|' '$1 + 0 > m { m = $1 + 0 } END { print m + 1 }' "$CAMPAIGNS_FILE")"
+	echo "$id|$enabled|$start_date|$end_date|$days|$start_time|$end_time|$rules|$name" >> "$CAMPAIGNS_FILE"
+fi
+list_json

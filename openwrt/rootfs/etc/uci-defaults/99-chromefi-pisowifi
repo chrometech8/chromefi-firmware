@@ -77,6 +77,19 @@ uci set wireless.esp32mgmt.hidden='1'
 uci set wireless.esp32mgmt.encryption='psk2'
 uci set wireless.esp32mgmt.key='xb7wRxgVV66DM4ZPymsr'
 uci commit wireless
+# Philippine time. OpenWrt ships on UTC, which puts campaign schedules
+# (start/end dates, weekdays, hours), the dashboard's busy hours and Data
+# Usage's days 8 hours off. Only replaces the UTC default - a timezone the
+# owner picked (kept across a sysupgrade) is left alone. "PST-8" is the
+# POSIX form OpenWrt's own zoneinfo uses for Asia/Manila (no DST).
+case "$(uci -q get system.@system[0].timezone)" in
+'' | UTC | GMT0)
+	uci set system.@system[0].zonename='Asia/Manila'
+	uci set system.@system[0].timezone='PST-8'
+	uci commit system
+	;;
+esac
+
 # Not calling `wifi reload` here: uci-defaults scripts run synchronously
 # during early boot, so if bringing the radio up ever hangs instead of
 # failing fast, it would wedge the rest of boot indefinitely. The normal

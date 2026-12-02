@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Card, CopyButton, Text, TextField } from '@ds'
 import { applyAdminTheme, THEMES, type ThemeId } from '../../themes.ts'
 import { ApiError } from '../../api.ts'
+import defaultBgImage from '../../assets/chromefi-bg.jpg'
 import { getSettings, removePortalBg, saveSettings, uploadPortalBg } from '../api.ts'
 
 // Downscales/recompresses client-side before upload so a vendo owner's
@@ -208,17 +209,22 @@ export function SettingsPage() {
       <Card>
         <Text variant="title">Client Portal Background</Text>
         <Text variant="caption" muted>
-          Optional image shown behind the logo and Internet status on the client landing page. Leave empty to show
-          just the ChromeFi logo.
+          The banner at the top of the client landing page. Without an upload, customers see the ChromeFi default
+          below. A wide image (about 3:1, e.g. 1600 × 530 px) works best; it is shown whole, never cropped.
         </Text>
-        <div className="mt-3 flex max-w-sm flex-col gap-3">
-          {portalBg && (
+        <div className="mt-3 flex max-w-lg flex-col gap-3">
+          <div className="relative">
             <img
-              src={`/cgi-bin/portal-bg?v=${portalBgV}`}
+              src={portalBg ? `/cgi-bin/portal-bg?v=${portalBgV}` : defaultBgImage}
               alt="Portal background preview"
-              className="h-32 w-full rounded-lg border border-border object-cover"
+              className="h-auto w-full rounded-lg border border-border"
             />
-          )}
+            {!portalBg && (
+              <span className="absolute top-2 left-2 rounded-full bg-black/60 px-2 py-1 text-sm font-semibold text-white">
+                Default
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-3">
             <input
               ref={bgFileInputRef}
@@ -237,7 +243,7 @@ export function SettingsPage() {
             </Button>
             {portalBg && (
               <Button variant="danger" size="sm" onPress={handleRemoveBg} disabled={bgBusy}>
-                Remove
+                Use Default
               </Button>
             )}
           </div>

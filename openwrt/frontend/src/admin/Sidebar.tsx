@@ -1,6 +1,6 @@
 import { Button, Tooltip } from '@ds'
 import { BrandMark } from '../BrandMark.tsx'
-import { navItems, type ViewKey } from './navItems.tsx'
+import { NAV_GROUPS, navItems, type ViewKey } from './navItems.tsx'
 
 function LogoutIcon() {
   return (
@@ -24,34 +24,41 @@ type NavListProps = {
 
 function NavList({ view, onNavigate, collapsed, onNavigated }: NavListProps) {
   return (
-    <nav className="flex flex-col gap-[2px] px-3 py-4">
-      {navItems.map((item) => {
-        const active = item.key === view
-        return (
-          <button
-            key={item.key}
-            type="button"
-            title={collapsed ? item.label : undefined}
-            onClick={() => {
-              onNavigate(item.key)
-              onNavigated?.()
-            }}
-            className={[
-              'flex w-full cursor-pointer items-center rounded-md text-left transition-colors',
-              collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
-              active ? 'bg-accent-bg text-accent' : 'text-text hover:bg-bg hover:text-text-heading',
-            ].join(' ')}
-          >
-            {item.icon}
-            {!collapsed && (
-              <span className="flex min-w-0 flex-col items-start">
-                <span className="text-md font-medium">{item.label}</span>
-                <span className={active ? 'text-sm text-accent' : 'text-sm text-text'}>{item.sublabel}</span>
-              </span>
-            )}
-          </button>
-        )
-      })}
+    <nav className="flex flex-col gap-4 px-3 py-4">
+      {NAV_GROUPS.map((group) => (
+        <div key={group} className="flex flex-col gap-[2px]">
+          {collapsed ? (
+            <div className="mx-2 mb-1 border-t border-border" aria-hidden />
+          ) : (
+            <div className="px-3 pb-1 text-sm font-medium text-text opacity-70">{group}</div>
+          )}
+          {navItems
+            .filter((item) => item.group === group)
+            .map((item) => {
+              const active = item.key === view
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  title={collapsed ? `${item.label} - ${item.sublabel}` : item.sublabel}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => {
+                    onNavigate(item.key)
+                    onNavigated?.()
+                  }}
+                  className={[
+                    'flex w-full cursor-pointer items-center rounded-md text-left transition-colors',
+                    collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
+                    active ? 'bg-accent-bg text-accent' : 'text-text hover:bg-bg hover:text-text-heading',
+                  ].join(' ')}
+                >
+                  {item.icon}
+                  {!collapsed && <span className="truncate text-md font-medium">{item.label}</span>}
+                </button>
+              )
+            })}
+        </div>
+      ))}
     </nav>
   )
 }

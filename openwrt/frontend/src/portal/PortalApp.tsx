@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, Modal, ProgressBar, Spinner, Text, TextField, Toast } from '@ds'
 import defaultBgImage from '../assets/chromefi-bg.jpg'
 import coinslotLoadingGif from '../assets/coinslot-loading.gif'
@@ -12,20 +12,8 @@ import { decodeQrPhoto, inSignInWindow, voucherCodeFromQr } from './scanQr.ts'
 
 // Fixed for the life of the page, so computed once rather than per render.
 const signInWindow = inSignInWindow()
-import {
-  CameraIcon,
-  ChevronIcon,
-  ClockIcon,
-  CoinIcon,
-  MonitorIcon,
-  PauseIcon,
-  PlayIcon,
-  PlugIcon,
-  SpeakerIcon,
-  TicketIcon,
-  WifiIcon,
-  WifiOffIcon,
-} from './icons.tsx'
+import { CameraIcon, CoinIcon, LayersIcon, PauseIcon, PlayIcon, SpeakerIcon, TicketIcon } from './icons.tsx'
+import { ActionTile, ConnectionCard, FitImage, useImageRatios, PackagesCard, PromoCarousel, packageRows, type LiveSpeed } from './landing.tsx'
 import { Panel, Pill, PortalHeader, PortalShell } from './theme.tsx'
 import {
   activateCoinslot,
@@ -36,6 +24,7 @@ import {
   pauseSession,
   redeemVoucher,
   resumeSession,
+  type PortalPromo,
   type PortalRate,
   type PortalStatus,
 } from './api.ts'
@@ -125,18 +114,6 @@ function fadeInAndPlay(audio: HTMLAudioElement | undefined, targetVolume: number
   audio.volume = 0
   tryPlayAudio(audio)
   fadeAudio(audio, targetVolume, durationMs)
-}
-
-function InfoTile({ label, value, icon, theme }: { label: string; value: string; icon: ReactNode; theme: Theme }) {
-  return (
-    <div className="rounded-xl border border-sky-900/50 bg-[#0c1830]/70 px-4 py-3 text-left">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-white/50">
-        <span style={{ color: theme.accent }}>{icon}</span>
-        {label}
-      </div>
-      <div className="mt-1 truncate font-mono text-[15px] font-bold text-white">{value}</div>
-    </div>
-  )
 }
 
 function BlockedView({ portalTitle, theme }: { portalTitle: string; theme: Theme }) {
@@ -271,8 +248,11 @@ export function PortalApp() {
   const [doneBusy, setDoneBusy] = useState(false)
   const [pauseBusy, setPauseBusy] = useState(false)
   const [pauseError, setPauseError] = useState<string | undefined>(undefined)
-  const [ratesOpen, setRatesOpen] = useState(false)
   const [rates, setRates] = useState<PortalRate[]>([])
+  const [promos, setPromos] = useState<PortalPromo[]>([])
+  const [popular, setPopular] = useState(0)
+  const [speed, setSpeed] = useState<LiveSpeed | null>(null)
+  const lastBytesRef = useRef<{ rx: number; tx: number; at: number } | null>(null)
   // Landing-page background music mute toggle - remembered across visits
   // (same device/browser) so a customer who muted it once doesn't have to
   // mute it again every time they reconnect.
@@ -315,7 +295,9 @@ export function PortalApp() {
     const landing = createAudio(landingMusicMp3, { loop: true, volume: 0.45 })
     if (landing) landing.muted = musicMuted
     landingAudioRef.current = landing
-    alarmAudioRef.current = createAudio(countdownAlarmMp3, { loop: true })
+    // The countdown alarm is only needed after Insert Coins, so it waits
+    // until the page has loaded (banner, scripts, first status) instead of
+    // competing with them for the Wi-Fi - see the preload effect below.
     return () => {
       stopSound(landingAudioRef.current)
       stopSound(alarmAudioRef.current)
@@ -327,6 +309,18 @@ export function PortalApp() {
     // mute toggle changes would restart the download/buffer for nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Preloads the countdown alarm a few seconds after the first status
+  // arrives - by the time anyone taps Insert Coins it is ready, but it no
+  // longer slows the page's first load.
+  const pageUp = !!status
+  useEffect(() => {
+    if (!pageUp || alarmAudioRef.current) return
+    const t = setTimeout(() => {
+      alarmAudioRef.current ??= createAudio(countdownAlarmMp3, { loop: true })
+    }, 3000)
+    return () => clearTimeout(t)
+  }, [pageUp])
 
   // Applies every later mute/unmute without touching playback position,
   // and remembers the choice for the next visit. The countdown alarm is
@@ -353,7 +347,10 @@ export function PortalApp() {
   const activeTrackRef = useRef<LoopingTrack>('none')
   function audioForTrack(track: LoopingTrack) {
     if (track === 'landing') return landingAudioRef.current
-    if (track === 'countdown') return alarmAudioRef.current
+    if (track === 'countdown') {
+      alarmAudioRef.current ??= createAudio(countdownAlarmMp3, { loop: true })
+      return alarmAudioRef.current
+    }
     return undefined
   }
   function volumeForTrack(track: LoopingTrack) {
@@ -407,12 +404,70 @@ export function PortalApp() {
     }
   }, [])
 
+  // Asks for a fresh status right away, so the result of the customer's own
+  // action (a redeemed voucher, a Done Paying tap) shows at once instead of
+  // at the next scheduled poll. Set by the poll effect below.
+  const pollNowRef = useRef<() => void>(() => {})
   useEffect(() => {
     claim().catch(() => {})
+    // Every open portal page polls this, so it is the router's biggest
+    // steady load. Each poll is scheduled only after the previous one has
+    // answered (a busy router never gets a queue of overlapping requests),
+    // and the pace follows what the page needs: every 2s while money or a
+    // session end is in play, 4s otherwise, 15s while the tab is hidden.
+    // The countdowns tick locally in between (tickId below).
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight = false
+    let pollAgain = false
+    let stopped = false
+    let fast = true
+    const schedule = () => {
+      clearTimeout(timer)
+      if (!stopped) timer = setTimeout(poll, document.hidden ? 15_000 : fast ? 2000 : 4000)
+    }
     function poll() {
+      if (stopped) return
+      if (inFlight) {
+        pollAgain = true
+        return
+      }
+      inFlight = true
+      clearTimeout(timer)
+      const sent = performance.now()
       getStatus()
         .then((s) => {
           setStatus(s)
+          fast =
+            !!s.awaiting_payment ||
+            !!s.relay_active ||
+            !!s.coinslot_busy ||
+            s.coin_count > 0 ||
+            (s.remaining_secs > 0 && s.remaining_secs <= 15)
+          // Live speed: how far this device's byte counters moved since the
+          // last poll. Latency is this poll's round trip to the machine.
+          const gotAt = performance.now()
+          const prev = lastBytesRef.current
+          if (s.remaining_secs > 0 && prev && s.rx_bytes >= prev.rx && s.tx_bytes >= prev.tx && gotAt > prev.at) {
+            const dt = (gotAt - prev.at) / 1000
+            const next = {
+              downMbps: ((s.rx_bytes - prev.rx) * 8) / dt / 1e6,
+              upMbps: ((s.tx_bytes - prev.tx) * 8) / dt / 1e6,
+              latencyMs: gotAt - sent,
+            }
+            // Lightly smoothed, so the numbers don't jump around every 2s.
+            setSpeed((old) =>
+              old
+                ? {
+                    downMbps: old.downMbps * 0.4 + next.downMbps * 0.6,
+                    upMbps: old.upMbps * 0.4 + next.upMbps * 0.6,
+                    latencyMs: old.latencyMs * 0.5 + next.latencyMs * 0.5,
+                  }
+                : next,
+            )
+          } else if (s.remaining_secs <= 0) {
+            setSpeed(null)
+          }
+          lastBytesRef.current = s.remaining_secs > 0 ? { rx: s.rx_bytes, tx: s.tx_bytes, at: gotAt } : null
           // The server's figure is already a little stale by the time it
           // arrives (network latency), so only resync the anchor when it
           // actually disagrees with what we've been predicting locally -
@@ -442,9 +497,22 @@ export function PortalApp() {
           prevRelayActiveRef.current = !!s.relay_active
         })
         .catch(() => {})
+        .finally(() => {
+          inFlight = false
+          if (pollAgain) {
+            pollAgain = false
+            poll()
+          } else {
+            schedule()
+          }
+        })
     }
+    pollNowRef.current = poll
+    const onVisible = () => {
+      if (!document.hidden) poll()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     poll()
-    const pollId = setInterval(poll, 2000)
     const tickId = setInterval(() => {
       const elapsed = Math.floor((Date.now() - anchorRef.current.at) / 1000)
       setDisplaySecs(Math.max(0, anchorRef.current.remaining - elapsed))
@@ -453,32 +521,40 @@ export function PortalApp() {
       setRelayDisplaySecs(Math.max(0, relayAnchorRef.current.remaining - relayElapsed))
     }, 1000)
     return () => {
-      clearInterval(pollId)
+      stopped = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
       clearInterval(tickId)
     }
   }, [])
 
-  // Pricing rarely changes mid-session, so one fetch on load is enough -
-  // no need to re-poll this alongside status every 2s.
+  // Pricing changes only when a promo starts or ends, so once a minute is
+  // plenty - no need to re-poll this alongside status every 2s.
   useEffect(() => {
-    getPortalRates()
-      .then((r) => setRates(r.rates))
-      .catch(() => {})
+    const load = () =>
+      getPortalRates()
+        .then((r) => {
+          setRates(r.rates)
+          setPromos(r.promos ?? [])
+          setPopular(r.popular ?? 0)
+        })
+        .catch(() => {})
+    load()
+    const id = setInterval(load, 60_000)
+    return () => clearInterval(id)
   }, [])
+
+  const packages = packageRows(rates, promos)
 
   // Driven by the last server-confirmed value, not the locally-ticked
   // displaySecs - ticking can reach 0 a moment before the server actually
   // does (clock drift), which would otherwise flip this banner to
   // "Disconnected" for an instant before the next poll flips it back.
   const connected = (status?.remaining_secs ?? 0) > 0
-  const mins = Math.floor(displaySecs / 60)
-  const secs = displaySecs % 60
   // A paused session has no active connection (remaining_secs reads 0,
   // same as truly disconnected) - the preserved balance lives entirely in
   // paused_remaining_secs until Resume is tapped.
   const paused = !!status?.paused
-  const pausedMins = Math.floor((status?.paused_remaining_secs ?? 0) / 60)
-  const pausedSecs = (status?.paused_remaining_secs ?? 0) % 60
   // Both halves matter: relay_active alone would show this to every
   // bystander while anyone is paying (it's a single shared coinslot, not
   // per-client), and awaiting_payment alone would show it to literally
@@ -493,6 +569,8 @@ export function PortalApp() {
   // of the page. Falls back to the bundled default banner until the admin
   // uploads their own in Settings.
   const bgUrl = status?.portal_bg ? `/cgi-bin/portal-bg?v=${status.portal_bg_v}` : defaultBgImage
+  // The hero frame takes the banner's own shape, so nothing is cropped.
+  const heroRatio = useImageRatios([bgUrl])[bgUrl] ?? 16 / 9
   // The plain landing view (not Blocked, not the Insert Coins countdown) -
   // whichever of those three is showing, regardless of connected state.
   // Requires status to have loaded at all, or this would also be true
@@ -619,6 +697,7 @@ export function PortalApp() {
       }
     } finally {
       setCoinBusy(false)
+      pollNowRef.current()
     }
   }
 
@@ -632,6 +711,7 @@ export function PortalApp() {
       // reflect whatever the server actually did.
     } finally {
       setDoneBusy(false)
+      pollNowRef.current()
     }
   }
 
@@ -644,6 +724,7 @@ export function PortalApp() {
       setPauseError(err instanceof ApiError ? err.message : 'Could not pause')
     } finally {
       setPauseBusy(false)
+      pollNowRef.current()
     }
   }
 
@@ -656,6 +737,7 @@ export function PortalApp() {
       setPauseError(err instanceof ApiError ? err.message : 'Could not resume')
     } finally {
       setPauseBusy(false)
+      pollNowRef.current()
     }
   }
 
@@ -670,6 +752,7 @@ export function PortalApp() {
       setVoucherError(err instanceof ApiError ? err.message : 'Redeem failed')
     } finally {
       setVoucherBusy(false)
+      pollNowRef.current()
     }
   }
 
@@ -720,6 +803,10 @@ export function PortalApp() {
     )
   }
 
+  const sessionSecs = connected ? displaySecs : 0
+  const coinsDisabled = coinBusy || !status?.coinslot_online || !!status?.coinslot_busy
+  const showPackages = () => document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+
   return (
     <PortalShell theme={theme}>
       <button
@@ -731,210 +818,115 @@ export function PortalApp() {
         <SpeakerIcon muted={musicMuted} className="size-[20px]" />
       </button>
 
-      {bgUrl ? (
-        <div
-          className="relative mb-6 w-full max-w-sm overflow-hidden rounded-3xl"
-          style={{ height: '46dvh', minHeight: 280, maxHeight: 440 }}
-        >
-          <img src={bgUrl} alt="" className="absolute inset-0 size-full object-cover" aria-hidden="true" />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(to bottom, rgba(7,13,26,0.15) 0%, rgba(7,13,26,0.15) 60%, rgba(7,13,26,0.75) 82%, rgba(7,13,26,0.96) 100%)',
-            }}
-            aria-hidden="true"
-          />
-          {/* A solid header bar (not just a gradient) so the portal name stays
-              legible no matter how busy or light the uploaded image is. */}
-          <div
-            className="absolute inset-x-0 top-0 flex h-16 items-center justify-center px-4 backdrop-blur-sm"
-            style={{ background: `linear-gradient(to bottom, rgba(0,0,0,0.65), rgba(0,0,0,0.4) 70%, transparent)` }}
+      {/* Phone: one column (hero, connection, tiles, packages, promos).
+          Tablet: the same column, wider. Desktop (lg): two columns - the
+          visual side (hero + promos) left, the controls right. The column
+          wrappers are display:contents below lg so their children join this
+          flex column directly, and order-last keeps the promos at the bottom. */}
+      <div className="flex w-full max-w-sm flex-col items-center gap-4 md:max-w-2xl lg:grid lg:max-w-6xl xl:max-w-[1320px] 2xl:max-w-[1560px] lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-start lg:gap-6">
+        {/* The vendo name, as a heading above everything (both columns on
+            desktop). An owner-uploaded banner carries its own branding, so
+            the name only shows with the bundled default banner - never drawn
+            over the image, where it would collide with the banner's text. */}
+        {!status?.portal_bg && (
+          <h1
+            className="w-full truncate px-[48px] text-center font-sans text-[24px] font-black tracking-wide text-white lg:col-span-2 lg:text-xl"
+            style={{ textShadow: `0 0 18px ${theme.accent}b3` }}
           >
-            <span
-              className="truncate text-center font-sans text-xl font-black tracking-wide text-white"
-              style={{ textShadow: `0 0 18px ${theme.accent}b3, 0 2px 4px rgba(0,0,0,0.6)` }}
-            >
-              {portalTitle}
-            </span>
+            {portalTitle}
+          </h1>
+        )}
+        <div className="contents lg:flex lg:flex-col lg:gap-6">
+        {/* Hero: the owner's banner (Settings) or the bundled default, in the
+            banner's own shape (on desktop never taller than 2:1, so the page
+            fits one screen). FitImage shows the whole image either way and
+            fills any spare width with a blurred copy. The internet badge sits
+            under the image, not on it, so it never covers the artwork. */}
+        <div className="flex w-full flex-col items-center gap-3">
+          <div
+            className="relative aspect-[var(--hero-ar)] w-full overflow-hidden rounded-[20px] border border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.4)] lg:aspect-[max(var(--hero-ar),2)]"
+            style={{ '--hero-ar': heroRatio } as CSSProperties}
+          >
+            <FitImage src={bgUrl} />
           </div>
-          <div className="absolute inset-x-0 bottom-0 flex flex-col items-center px-4 pb-6">
-            <Pill tone={status?.internet_online ? 'success' : 'danger'}>
-              INTERNET: {status?.internet_online ? 'ONLINE' : 'OFFLINE'}
-            </Pill>
-          </div>
-        </div>
-      ) : (
-        <PortalHeader portalTitle={portalTitle} theme={theme} />
-      )}
-
-      <div className="flex w-full max-w-sm flex-col items-center gap-4">
-        {!bgUrl && (
           <Pill tone={status?.internet_online ? 'success' : 'danger'}>
-            INTERNET: {status?.internet_online ? 'ONLINE' : 'OFFLINE'}
+            INTERNET {status?.internet_online ? 'ONLINE' : 'OFFLINE'}
           </Pill>
-        )}
-
-        <div className="flex w-full flex-col items-center gap-3 text-center">
-          <div className="relative flex size-16 shrink-0 items-center justify-center">
-            <span
-              aria-hidden="true"
-              className={`animate-portal-pulse-ring absolute inset-0 rounded-full ${
-                connected ? 'bg-emerald-400/40' : paused ? 'bg-amber-400/40' : 'bg-rose-400/30'
-              }`}
-            />
-            <div
-              className={`relative flex size-16 items-center justify-center rounded-full ${
-                connected
-                  ? 'bg-emerald-400/15 text-emerald-300'
-                  : paused
-                    ? 'bg-amber-400/15 text-amber-300'
-                    : 'bg-rose-400/10 text-rose-300'
-              }`}
-            >
-              {connected ? (
-                <WifiIcon className="size-8" />
-              ) : paused ? (
-                <PauseIcon className="size-8" />
-              ) : (
-                <WifiOffIcon className="size-8" />
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs font-semibold tracking-wide text-white/50">STATUS</div>
-            <div
-              className={`text-2xl font-extrabold ${
-                connected ? 'text-green-400' : paused ? 'text-amber-300' : 'text-red-500'
-              }`}
-            >
-              {connected ? 'Connected' : paused ? 'Paused' : 'Disconnected'}
-            </div>
-            {connected && (
-              <div className="mt-1 flex items-center justify-center gap-1.5 text-sm text-white/70">
-                <ClockIcon className="size-4" />
-                {mins}m {secs}s remaining
-              </div>
-            )}
-            {paused && (
-              <>
-                <div className="mt-1 flex items-center justify-center gap-1.5 text-sm text-white/70">
-                  <ClockIcon className="size-4" />
-                  {pausedMins}m {pausedSecs}s saved
-                </div>
-                <div className="mt-1 text-xs text-white/40">Resume within 30 days or it's forfeited</div>
-              </>
-            )}
-          </div>
         </div>
 
-        {connected && (
-          <button
-            onClick={handlePause}
-            disabled={pauseBusy}
-            className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/30 px-4 py-2 text-sm font-semibold text-white/80 backdrop-blur-sm transition hover:bg-black/45 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <PauseIcon className="size-[16px]" />
-            {pauseBusy ? 'Pausing...' : 'Pause session'}
-          </button>
-        )}
-        {paused && (
-          <button
-            onClick={handleResume}
-            disabled={pauseBusy}
-            className="inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm font-bold text-white shadow-[0_4px_16px_rgba(0,0,0,0.35)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-            style={{ background: `linear-gradient(to right, ${theme.accent}, ${theme.accentTo})` }}
-          >
-            <PlayIcon className="size-[16px]" />
-            {pauseBusy ? 'Resuming...' : 'Resume session'}
-          </button>
-        )}
-        {pauseError && <div className="text-center text-sm text-rose-400">{pauseError}</div>}
-
-        <div className="grid w-full grid-cols-2 gap-3">
-          <InfoTile label="IP ADDRESS" value={status?.ip ?? '-'} icon={<MonitorIcon className="size-4" />} theme={theme} />
-          <InfoTile label="MAC ADDRESS" value={status?.mac ?? '-'} icon={<PlugIcon className="size-4" />} theme={theme} />
+        <div className="order-last w-full lg:order-none">
+          <PromoCarousel promos={promos} theme={theme} onOpen={showPackages} />
         </div>
+        </div>
+
+        <div className="contents lg:flex lg:flex-col lg:gap-4">
+        <ConnectionCard
+          connected={connected}
+          paused={paused}
+          displaySecs={sessionSecs}
+          pausedSecs={status?.paused_remaining_secs ?? 0}
+          sessionPesos={status?.session_pesos ?? 0}
+          mbps={status?.mbps ?? 0}
+          speed={speed}
+          ip={status?.ip ?? ''}
+          mac={status?.mac ?? ''}
+          theme={theme}
+        />
 
         {!!status?.coinslot_busy && <Pill tone="neutral">Someone else is paying - please wait</Pill>}
 
-        <div className="w-full">
-          <button
-            type="button"
-            onClick={() => setRatesOpen((o) => !o)}
-            className="flex w-full items-center justify-between rounded-xl border border-white/15 bg-black/25 px-4 py-3 text-sm font-semibold text-white/80 backdrop-blur-sm transition hover:bg-black/35"
-          >
-            <span className="flex items-center gap-2">
-              <CoinIcon className="size-[18px]" />
-              WiFi Rates
-            </span>
-            <ChevronIcon className={`size-[16px] transition-transform duration-300 ${ratesOpen ? 'rotate-90' : ''}`} />
-          </button>
-          <div
-            className="overflow-hidden transition-[max-height] duration-300 ease-in-out"
-            style={{ maxHeight: ratesOpen ? '400px' : '0px' }}
-          >
-            <div className="mt-2 overflow-hidden rounded-xl border border-white/10 bg-black/20">
-              <table className="w-full text-sm text-white/80">
-                <thead>
-                  <tr className="border-b border-white/10 text-xs text-white/50">
-                    <th className="px-3 py-2 text-left font-semibold">Coin</th>
-                    <th className="px-3 py-2 text-left font-semibold">Time</th>
-                    <th className="px-3 py-2 text-left font-semibold">Speed</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rates.length === 0 ? (
-                    <tr>
-                      <td className="px-3 py-3 text-center text-white/40" colSpan={3}>
-                        No rates configured yet
-                      </td>
-                    </tr>
-                  ) : (
-                    rates.map((r) => (
-                      <tr key={r.amount} className="border-b border-white/5 last:border-0">
-                        <td className="px-3 py-2 font-mono font-bold text-white">&#8369;{r.amount}</td>
-                        <td className="px-3 py-2">{r.minutes} min</td>
-                        <td className="px-3 py-2">{r.mbps} Mbps</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        <div className={`grid w-full gap-3 ${connected || paused ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          <ActionTile
+            icon={<CoinIcon className="size-[22px]" />}
+            label={coinBusy ? 'Wait...' : 'Insert Coins'}
+            onPress={handleInsertCoins}
+            from={theme.accent}
+            to={theme.accentTo}
+            disabled={coinsDisabled}
+            shimmer
+          />
+          <ActionTile
+            icon={<TicketIcon className="size-[22px]" />}
+            label="Use Voucher"
+            onPress={() => setVoucherOpen(true)}
+            from={theme.accent2}
+            to={theme.accent2To}
+          />
+          <ActionTile icon={<LayersIcon className="size-[22px]" />} label="Packages" onPress={showPackages} from="#1e3a5f" to="#0f2440" />
+          {connected && (
+            <ActionTile
+              icon={<PauseIcon className="size-[22px]" />}
+              label={pauseBusy ? 'Pausing...' : 'Pause'}
+              onPress={handlePause}
+              from="#334155"
+              to="#1e293b"
+              disabled={pauseBusy}
+            />
+          )}
+          {paused && (
+            <ActionTile
+              icon={<PlayIcon className="size-[22px]" />}
+              label={pauseBusy ? 'Resuming...' : 'Resume'}
+              onPress={handleResume}
+              from="#059669"
+              to="#047857"
+              disabled={pauseBusy}
+            />
+          )}
         </div>
-
-        <div className="grid w-full grid-cols-2 gap-4">
-          <button
-            onClick={handleInsertCoins}
-            disabled={coinBusy || !status?.coinslot_online || !!status?.coinslot_busy}
-            className="group relative flex flex-col items-center gap-2 overflow-hidden rounded-[28px] px-3 py-4 font-bold text-white shadow-[0_6px_24px_rgba(0,0,0,0.4)] transition hover:-translate-y-0.5 active:translate-y-0 disabled:cursor-not-allowed disabled:translate-y-0 disabled:opacity-40 disabled:shadow-none"
-            style={{ background: `linear-gradient(to bottom, ${theme.accent}, ${theme.accentTo})` }}
-          >
-            {!coinBusy && !!status?.coinslot_online && !status?.coinslot_busy && (
-              <span
-                aria-hidden="true"
-                className="animate-portal-shimmer pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/35 to-transparent"
-              />
-            )}
-            <span className="relative flex size-11 items-center justify-center rounded-full bg-white/25 text-white shadow-inner">
-              <CoinIcon className="size-6" />
-            </span>
-            <span className="relative">{coinBusy ? 'Please wait...' : 'Insert Coins'}</span>
-          </button>
-          <button
-            onClick={() => setVoucherOpen(true)}
-            className="group flex flex-col items-center gap-2 rounded-[28px] px-3 py-4 font-bold text-white shadow-[0_6px_24px_rgba(0,0,0,0.4)] transition hover:-translate-y-0.5 active:translate-y-0"
-            style={{ background: `linear-gradient(to bottom, ${theme.accent2}, ${theme.accent2To})` }}
-          >
-            <span className="flex size-11 items-center justify-center rounded-full bg-white/20 text-white shadow-inner">
-              <TicketIcon className="size-6" />
-            </span>
-            Use Voucher
-          </button>
-        </div>
+        {!status?.coinslot_online && <div className="text-center text-sm text-white/60">The coin slot is offline right now. Vouchers still work.</div>}
         {coinError && <div className="text-center text-sm text-rose-400">{coinError}</div>}
+        {pauseError && <div className="text-center text-sm text-rose-400">{pauseError}</div>}
+
+        <PackagesCard
+          rows={packages}
+          popular={popular}
+          onBuy={handleInsertCoins}
+          buyDisabled={coinsDisabled}
+          buyBusy={coinBusy}
+          theme={theme}
+        />
+        </div>
       </div>
 
       <Modal open={voucherOpen} onClose={() => setVoucherOpen(false)} title="Use Voucher">

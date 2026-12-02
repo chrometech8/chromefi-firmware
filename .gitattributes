@@ -1,0 +1,14 @@
+# Files that run on the router or under the WSL devserver must keep LF
+# line endings even in a Windows checkout (core.autocrlf=true): sh reads
+# a CR as part of the command and fails ("not found", "Syntax error").
+openwrt/rootfs/** text eol=lf
+openwrt/devserver/** text eol=lf
+openwrt/image/** text eol=lf
+openwrt/tools/** text eol=lf
+*.sh text eol=lf
+# ... except binary assets that happen to live under those folders.
+*.png binary
+*.jpg binary
+*.gif binary
+*.mp3 binary
+*.bin binary

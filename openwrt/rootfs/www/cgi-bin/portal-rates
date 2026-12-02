@@ -1,6 +1,7 @@
 #!/bin/sh
 # Public, read-only list of the admin-configured coin-rate tiers, for the
-# client portal's collapsible "WiFi Rates" panel. No admin auth - this is
+# client portal's "WiFi Packages" list, plus running promos and the most
+# bought package. No admin auth - this is
 # the same pricing already shown to anyone who inserts a coin, nothing
 # sensitive about it (unlike cgi-bin/rates, which also handles saving).
 . /etc/pisowifi/cgi-common.sh
@@ -14,4 +15,39 @@ while read -r amount minutes mbps; do
 	first=0
 	printf '{"amount":%s,"minutes":%s,"mbps":%s}' "$amount" "$minutes" "$mbps"
 done < "$RATES_FILE"
-printf ']}\n'
+
+# Promos running now (Campaign Management): what a coin buys instead of
+# the rate above, and until when, so the portal can advertise them.
+printf '],"promos":['
+# image_v: the campaign's banner version (0 = none; cgi-bin/campaign-image).
+campaigns_active | awk -F'|' -v imgs="$(campaign_images)" '
+	BEGIN {
+		n = split(imgs, im, " ")
+		for (i = 1; i <= n; i++) { split(im[i], p, ":"); img[p[1]] = p[2] }
+	}
+	$1 != "" {
+		n = split($3, rules, ",")
+		rj = ""
+		for (i = 1; i <= n; i++) {
+			split(rules[i], r, ":")
+			rj = rj (i > 1 ? "," : "") "{\"amount\":" r[1] + 0 ",\"minutes\":" r[2] + 0 "}"
+		}
+		printf "%s{\"id\":%d,\"name\":\"%s\",\"until\":\"%s\",\"rules\":[%s],\"image_v\":%d}", \
+			(out++ ? "," : ""), $1, $2, $4, rj, img[$1]
+	}
+'
+
+# "Popular" on the portal: the coin amount paid most often in the last 30
+# days. Worked out at most hourly (it reads the whole log), cached in RAM.
+pop_cache="$STATE_DIR/popular_amount"
+if [ -z "$(find "$pop_cache" -mmin -60 2>/dev/null)" ]; then
+	mkdir -p "$STATE_DIR"
+	awk -v since="$(( $(now) - 30 * 86400 ))" '
+		$2 == "coin" && $1 >= since { c[$4]++ }
+		END { for (a in c) if (c[a] > best) { best = c[a]; amt = a } print amt + 0 }
+	' "$TRANSACTIONS_LOG" 2>/dev/null > "$pop_cache.tmp" && mv "$pop_cache.tmp" "$pop_cache"
+fi
+popular=0
+[ -f "$pop_cache" ] && read -r popular < "$pop_cache"
+case "$popular" in ''|*[!0-9]*) popular=0 ;; esac
+printf '],"popular":%s}\n' "$popular"

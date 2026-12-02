@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for `nft` on the devserver: there's no netfilter here, so every
+# command quietly succeeds and lists nothing. The dashboard reads that as
+# "captive portal rules loaded"; set NFT_DEV_DOWN=1 to simulate them missing.
+[ "${NFT_DEV_DOWN:-0}" = "1" ] && [ "$1" = "list" ] && exit 1
+exit 0

@@ -54,18 +54,20 @@ if is_blocked "$mac"; then
 	exit 0
 fi
 
-echo "$amount" >> "$PENDING_COINS_FILE"
+# The coin's value is fixed now, at the price on show when it dropped: a
+# running campaign's minutes if one covers this amount, else the rate.
+# commit_pending_coins grants exactly this, even if the campaign has
+# ended by the time the customer taps "Done Paying".
+set -- $(coin_value_now "$amount")
+added="$1"
+campaign="$2"
+echo "$amount $added $campaign" >> "$PENDING_COINS_FILE"
 
 # Logged for the admin dashboard's transaction history immediately - this
 # coin's value is a fact the moment it's accepted, independent of whether
-# the customer ever taps "Done Paying" to actually apply it.
-exact_minutes="$(minutes_for_amount "$amount")"
-if [ "$exact_minutes" -gt 0 ]; then
-	added=$(( exact_minutes * 60 ))
-else
-	added=$(( amount * RATE_SECONDS_PER_PESO ))
-fi
-echo "$now_ts coin $mac $amount $added" >> "$TRANSACTIONS_LOG"
+# the customer ever taps "Done Paying" to actually apply it. The 6th field
+# is the campaign that priced it ("-" for none), for campaign performance.
+echo "$now_ts coin $mac $amount $added $campaign" >> "$TRANSACTIONS_LOG"
 
 # Refresh (not delete) the claim: more coins may be coming in the same
 # sitting, and deleting it here would reject every coin after the first

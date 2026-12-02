@@ -1,0 +1,115 @@
+#!/bin/sh
+# Admin: Data Usage. Summarises what usage-sample.sh recorded (formats:
+# config.sh, next to USAGE_HOURLY_FILE), including the hour in progress.
+#   GET  -> daily totals (366 days, [0] = today), today by hour, the busiest
+#           hours, the top devices for today / 7 / 30 days with what they
+#           paid, and the owner's internet plan.
+#   POST {"action":"plan","mbps":N,"cap_gb":N}  (0 = not set)
+# rx = download (internet -> router), tx = upload, as seen on the WAN port.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+	body="$(head -c "${CONTENT_LENGTH:-0}")"
+	num() { echo "$body" | sed -n "s/.*\"$1\" *: *\([0-9][0-9]*\).*/\1/p" | head -n 1; }
+	echo "$body" | grep -q '"action" *: *"plan"' || fail "unknown action"
+	mbps="$(num mbps | sed 's/^0*//')"; mbps="${mbps:-0}"
+	cap="$(num cap_gb | sed 's/^0*//')"; cap="${cap:-0}"
+	[ "${#mbps}" -le 5 ] && [ "$mbps" -le 10000 ] || fail "plan speed must be 0-10000 Mbps"
+	[ "${#cap}" -le 6 ] && [ "$cap" -le 100000 ] || fail "monthly limit must be 0-100000 GB"
+	mkdir -p "$DATA_DIR"
+	echo "$mbps $cap" > "$USAGE_PLAN_FILE"
+fi
+
+now_ts="$(now)"
+tz="$(date +%z 2>/dev/null)"
+case "$tz" in [+-][0-9][0-9][0-9][0-9]) ;; *) tz="+0000" ;; esac
+sampled_at="$(cat "$USAGE_STATE_DIR/sampled_at" 2>/dev/null)"
+case "$sampled_at" in ''|*[!0-9]*) sampled_at=0 ;; esac
+plan_mbps=0; plan_cap=0
+[ -f "$USAGE_PLAN_FILE" ] && read -r plan_mbps plan_cap < "$USAGE_PLAN_FILE"
+
+json_header
+awk -v now="$now_ts" -v tz="$tz" -v hourly="$USAGE_HOURLY_FILE" -v devices="$USAGE_DEVICES_FILE" \
+	-v accf="$USAGE_STATE_DIR/acc" -v txlog="$TRANSACTIONS_LOG" -v sampled="$sampled_at" \
+	-v pmbps="${plan_mbps:-0}" -v pcap="${plan_cap:-0}" '
+	function n(v) { return sprintf("%.0f", v + 0) }
+	function arr(a, len,    i, s) { s = ""; for (i = 0; i < len; i++) s = s (i ? "," : "") n(a[i]); return "[" s "]" }
+	function local_day(t) { return t - ((t + off) % 86400 + 86400) % 86400 }
+	function add_hour(h, rx, tx,    d, hod) {
+		if (first == 0 || h < first) first = h
+		d = int((today - local_day(h)) / 86400)
+		if (d < 0 || d >= 366) return
+		drx[d] += rx; dtx[d] += tx
+		hod = int(((h + off) % 86400 + 86400) % 86400 / 3600)
+		if (d == 0) { trx[hod] += rx; ttx[hod] += tx }
+		if (d < 30) {
+			hrx[hod] += rx; htx[hod] += tx
+			if (rx + tx > peak) { peak = rx + tx; peak_at = h }
+		}
+	}
+	function add_dev(d, mac, down, up) {
+		if (d < 0 || d >= 30) return
+		for (p = 0; p < 3; p++) if (d < span[p]) { dn[p, mac] += down; dup[p, mac] += up; macs[mac] = 1 }
+	}
+	BEGIN {
+		off = (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60) * (substr(tz, 1, 1) == "-" ? -1 : 1)
+		today = local_day(now)
+		span[0] = 1; span[1] = 7; span[2] = 30; pname[0] = "today"; pname[1] = "7d"; pname[2] = "30d"
+
+		while ((getline l < hourly) > 0) { split(l, f, " "); if (f[1] != "") add_hour(f[1] + 0, f[2], f[3]) }
+		# The hour in progress (RAM only, written to flash when it ends).
+		while ((getline l < accf) > 0) {
+			split(l, f, " ")
+			if (f[1] == "H") { acc_h = f[2] + 0; add_hour(acc_h, f[3], f[4]) }
+			else if (f[1] == "D" && acc_h) add_dev(int((today - local_day(acc_h)) / 86400), f[2], f[3], f[4])
+		}
+		while ((getline l < devices) > 0) {
+			split(l, f, " ")
+			if (f[2] != "") add_dev(int((today - f[1]) / 86400), f[2], f[3], f[4])
+		}
+		# What each device paid in coins over the same periods.
+		while ((getline l < txlog) > 0) {
+			split(l, f, " ")
+			if (f[2] != "coin") continue
+			d = int((today - local_day(f[1] + 0)) / 86400)
+			if (d < 0 || d >= 30) continue
+			m = tolower(f[3])
+			for (p = 0; p < 3; p++) if (d < span[p]) paid[p, m] += f[4]
+		}
+
+		printf "{\"status\":\"ok\",\"now\":%d,\"tz_offset\":%d,\"today_start\":%d,\"recording_since\":%d,\"sampled_at\":%d,", \
+			now, off, today, first, sampled
+		printf "\"plan\":{\"mbps\":%d,\"cap_gb\":%d},", pmbps, pcap
+		printf "\"daily\":{\"rx\":%s,\"tx\":%s},", arr(drx, 366), arr(dtx, 366)
+		printf "\"hourly_today\":{\"rx\":%s,\"tx\":%s},", arr(trx, 24), arr(ttx, 24)
+		printf "\"hour_of_day_30d\":{\"rx\":%s,\"tx\":%s},", arr(hrx, 24), arr(htx, 24)
+		printf "\"peak_hour_30d\":{\"at\":%d,\"bytes\":%s},", peak_at, n(peak)
+
+		# Top 50 devices per period by total bytes (simple selection: few devices).
+		printf "\"devices\":{"
+		for (p = 0; p < 3; p++) {
+			cnt = 0; all = 0
+			for (m in macs) if (dn[p, m] + dup[p, m] > 0) { cnt++; key[cnt] = m; tot[cnt] = dn[p, m] + dup[p, m]; all += tot[cnt] }
+			printf "%s\"%s\":{\"count\":%d,\"total\":%s,\"top\":[", (p ? "," : ""), pname[p], cnt, n(all)
+			for (k = 1; k <= cnt && k <= 50; k++) {
+				best = k
+				for (j = k + 1; j <= cnt; j++) if (tot[j] > tot[best]) best = j
+				t = key[k]; key[k] = key[best]; key[best] = t
+				t = tot[k]; tot[k] = tot[best]; tot[best] = t
+				m = key[k]
+				printf "%s{\"mac\":\"%s\",\"down\":%s,\"up\":%s,\"paid\":%d}", (k > 1 ? "," : ""), m, n(dn[p, m]), n(dup[p, m]), paid[p, m]
+			}
+			printf "]}"
+		}
+		printf "}}\n"
+	}
+'

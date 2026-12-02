@@ -1,0 +1,22 @@
+#!/bin/sh
+# Public: a campaign's portal banner, ?id=N (&v= only busts the cache).
+# No auth, like portal-bg: it's promo art meant for every customer. Only
+# served while that campaign is running, so a paused or ended promo's
+# banner can't keep being advertised from an old cached page.
+. /etc/pisowifi/cgi-common.sh
+
+id="$(qs_get id)"
+case "$id" in ''|*[!0-9]*) id= ;; esac
+file="$CAMPAIGN_IMG_DIR/$id.jpg"
+
+if [ -n "$id" ] && [ -s "$file" ] && campaigns_active | cut -d'|' -f1 | grep -qx "$id"; then
+	printf 'Content-Type: image/jpeg\r\n'
+	printf 'Cache-Control: public, max-age=86400\r\n'
+	printf '\r\n'
+	cat "$file"
+else
+	printf 'Status: 404 Not Found\r\n'
+	printf 'Content-Type: text/plain\r\n'
+	printf '\r\n'
+	printf 'no such banner\n'
+fi

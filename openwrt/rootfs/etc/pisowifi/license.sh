@@ -97,7 +97,7 @@ license_sync_trial_with_server() {
 			;;
 	esac
 
-	uci set pisowifi.settings.license_trial_synced='1'
+	cfg_dirty; uci set pisowifi.settings.license_trial_synced='1'
 	uci commit pisowifi
 	echo "$server_started"
 }
@@ -122,9 +122,9 @@ license_sync_trial_with_server() {
 # "now", and license_resync_trial_if_needed retries that correction
 # later once it does have one.
 license_init_trial() {
-	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
-	stored_mac="$(uci -q get pisowifi.settings.license_trial_device_mac)"
-	stored_seal="$(uci -q get pisowifi.settings.license_trial_seal)"
+	cfg_read started license_trial_started_at
+	cfg_read stored_mac license_trial_device_mac
+	cfg_read stored_seal license_trial_seal
 
 	if [ -n "$started" ]; then
 		if [ "$(license_seal "$started" "$stored_mac")" = "$stored_seal" ]; then
@@ -135,13 +135,14 @@ license_init_trial() {
 
 	new_mac="$(get_device_mac)"
 	new_started="$(license_sync_trial_with_server "$new_mac" "$(now)")"
-	uci set pisowifi.settings.license_trial_started_at="$new_started"
-	uci set pisowifi.settings.license_trial_device_mac="$new_mac"
-	uci set pisowifi.settings.license_trial_seal="$(license_seal "$new_started" "$new_mac")"
+	cfg_dirty; uci set pisowifi.settings.license_trial_started_at="$new_started"
+	cfg_dirty; uci set pisowifi.settings.license_trial_device_mac="$new_mac"
+	cfg_dirty; uci set pisowifi.settings.license_trial_seal="$(license_seal "$new_started" "$new_mac")"
 	# Only stamp license_status here if it's still the pre-first-boot blank
 	# default - never clobber an 'active'/'expired' value something else
 	# (activate-license, license-check.sh) already set.
-	[ -z "$(uci -q get pisowifi.settings.license_status)" ] && uci set pisowifi.settings.license_status='trial'
+	cfg_read _lt_status license_status
+	[ -z "$_lt_status" ] && uci set pisowifi.settings.license_status='trial'
 	uci commit pisowifi
 }
 
@@ -153,31 +154,32 @@ license_init_trial() {
 # '1'; cheap enough to just check every run rather than tracking its own
 # separate schedule.
 license_resync_trial_if_needed() {
-	[ "$(uci -q get pisowifi.settings.license_trial_synced)" = "1" ] && return
+	cfg_read _lt_synced license_trial_synced
+	[ "$_lt_synced" = "1" ] && return
 
-	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
+	cfg_read started license_trial_started_at
 	[ -z "$started" ] && return
-	mac="$(uci -q get pisowifi.settings.license_trial_device_mac)"
+	cfg_read mac license_trial_device_mac
 
 	synced_started="$(license_sync_trial_with_server "$mac" "$started")"
 	if [ "$synced_started" != "$started" ]; then
-		uci set pisowifi.settings.license_trial_started_at="$synced_started"
-		uci set pisowifi.settings.license_trial_seal="$(license_seal "$synced_started" "$mac")"
+		cfg_dirty; uci set pisowifi.settings.license_trial_started_at="$synced_started"
+		cfg_dirty; uci set pisowifi.settings.license_trial_seal="$(license_seal "$synced_started" "$mac")"
 		uci commit pisowifi
 	fi
 }
 
 # Echoes exactly one of: trial / expired / active.
 license_state() {
-	status="$(uci -q get pisowifi.settings.license_status)"
-	key="$(uci -q get pisowifi.settings.license_key)"
+	cfg_read status license_status
+	cfg_read key license_key
 	if [ "$status" = "active" ] && [ -n "$key" ]; then
 		echo active
 		return
 	fi
 
-	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
-	stored_mac="$(uci -q get pisowifi.settings.license_trial_device_mac)"
+	cfg_read started license_trial_started_at
+	cfg_read stored_mac license_trial_device_mac
 	cur_mac="$(get_device_mac)"
 
 	if [ -z "$started" ] || [ "$stored_mac" != "$cur_mac" ]; then
@@ -198,7 +200,7 @@ license_state() {
 		# hardware MAC): that device needs to come back as "expired"
 		# immediately, not get a fresh trial window just because its own
 		# local stamp was wiped.
-		uci set pisowifi.settings.license_trial_started_at=''
+		cfg_dirty; uci set pisowifi.settings.license_trial_started_at=''
 	fi
 
 	# Stamped for this exact machine already - just re-verify the seal
@@ -209,7 +211,7 @@ license_state() {
 	# this normal trial-expiry math using the ORIGINAL started_at for this
 	# machine, rather than granting a fresh trial window.
 	license_init_trial
-	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
+	cfg_read started license_trial_started_at
 	elapsed=$(( $(now) - started ))
 	if [ "$elapsed" -lt "$TRIAL_SECONDS" ]; then
 		echo trial
@@ -228,7 +230,7 @@ license_seconds_left() {
 		echo 0
 		return
 	fi
-	started="$(uci -q get pisowifi.settings.license_trial_started_at)"
+	cfg_read started license_trial_started_at
 	elapsed=$(( $(now) - started ))
 	remaining=$(( TRIAL_SECONDS - elapsed ))
 	[ "$remaining" -lt 0 ] && remaining=0
@@ -256,7 +258,7 @@ license_is_restricted() {
 # timeout there so a slow/unreachable server doesn't stall the page).
 license_remote_check() {
 	timeout_secs="${1:-5}"
-	license_key="$(uci -q get pisowifi.settings.license_key)"
+	cfg_read license_key license_key
 	[ -z "$license_key" ] && return 0
 
 	command -v curl >/dev/null 2>&1 || return 0
@@ -276,16 +278,16 @@ license_remote_check() {
 	server_status="$(printf '%s' "$resp" | jsonfilter -e '@.status' 2>/dev/null)"
 
 	if [ "$valid" = "true" ] && [ "$server_status" = "active" ]; then
-		uci set pisowifi.settings.license_status="active"
+		cfg_dirty; uci set pisowifi.settings.license_status="active"
 	else
 		# No longer usable (suspended/revoked/expired/not_found/etc) - clear
 		# the cached status so license_state() falls through to its normal
 		# trial-expiry math for this device's ORIGINAL trial window, rather
 		# than treating it as a fresh never-trialed device. A lapsed paid
 		# license does not re-grant trial time.
-		uci set pisowifi.settings.license_status=""
+		cfg_dirty; uci set pisowifi.settings.license_status=""
 	fi
-	uci set pisowifi.settings.license_last_checked_at="$(now)"
+	cfg_dirty; uci set pisowifi.settings.license_last_checked_at="$(now)"
 	uci commit pisowifi
 }
 

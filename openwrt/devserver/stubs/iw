@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for `iw` on the devserver: one guest access point with no
+# stations, enough for the dashboard's "WiFi radio" check and
+# system-health's client count. Set IW_DEV_AP=0 to simulate the radio down.
+case "$*" in
+	"dev") [ "${IW_DEV_AP:-1}" = "0" ] || printf 'phy#0\n\tInterface phy0-ap0\n\t\ttype AP\n' ;;
+esac
+exit 0

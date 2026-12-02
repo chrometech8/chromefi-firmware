@@ -1,23 +1,36 @@
 #!/bin/sh
-# Admin: recent transactions, newest first, capped to the last 100 lines.
+# Admin: transactions, newest first. ?limit=N returns the last N (default
+# 100, at most 5000). Each carries "id", its line number in the log, which
+# stays the same as new transactions are appended (until Reset Earnings
+# clears the log).
 
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
+
+limit="$(qs_get limit)"
+case "$limit" in ''|*[!0-9]*) limit=100 ;; esac
+[ "${#limit}" -gt 4 ] && limit=5000
+[ "$limit" -gt 5000 ] && limit=5000
+[ "$limit" -lt 1 ] && limit=1
 
 json_header
 printf '{"status":"ok","transactions":['
 
 first=1
-tail -n 100 "$TRANSACTIONS_LOG" | awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}' | while read -r t_epoch t_source t_mac t_f4 t_f5; do
+awk '{ print NR, $0 }' "$TRANSACTIONS_LOG" | tail -n "$limit" \
+	| awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}' \
+	| while read -r t_id t_epoch t_source t_mac t_f4 t_f5 t_f6 _; do
 	[ -z "$t_epoch" ] && continue
 	[ "$first" -eq 0 ] && printf ','
 	first=0
 	if [ "$t_source" = "coin" ]; then
-		printf '{"epoch":%s,"source":"coin","mac":"%s","pesos":%s,"added_secs":%s}' \
-			"$t_epoch" "$t_mac" "$t_f4" "${t_f5:-0}"
+		# 6th field: the campaign that priced the coin ("-" or absent: none).
+		case "$t_f6" in ''|*[!0-9]*) t_f6=null ;; esac
+		printf '{"id":%s,"epoch":%s,"source":"coin","mac":"%s","pesos":%s,"added_secs":%s,"campaign":%s}' \
+			"$t_id" "$t_epoch" "$t_mac" "$t_f4" "${t_f5:-0}" "$t_f6"
 	else
-		printf '{"epoch":%s,"source":"voucher","mac":"%s","code":"%s","added_secs":%s}' \
-			"$t_epoch" "$t_mac" "$t_f4" "$t_f5"
+		printf '{"id":%s,"epoch":%s,"source":"voucher","mac":"%s","code":"%s","added_secs":%s}' \
+			"$t_id" "$t_epoch" "$t_mac" "$t_f4" "$t_f5"
 	fi
 done
 

@@ -1,0 +1,135 @@
+#!/bin/sh
+# Admin: Voucher Design - how printed vouchers look. Printing itself happens
+# in the browser; the router only keeps the design and the logo.
+#   GET               -> the design (defaults filled in) and whether a logo is set
+#   GET ?logo=1       -> the logo image (PNG)
+#   POST {"action":"save", <fields below>}
+#   POST {"action":"remove-logo"}
+#   POST <raw PNG bytes> with Content-Type image/png -> saves the logo (the
+#        admin page resizes it first; same raw-body approach as upload-portal-bg)
+# The design is one "key=value" line per field in VOUCHER_DESIGN_FILE.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+DESIGN_FILE="$DATA_DIR/voucher_design.txt"
+LOGO_FILE="$DATA_DIR/voucher_logo.png"
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+field() { [ -f "$DESIGN_FILE" ] && sed -n "s/^$1=//p" "$DESIGN_FILE" | head -n 1; }
+# Whether the owner has saved this field (an empty value counts: they cleared it).
+saved() { [ -f "$DESIGN_FILE" ] && grep -q "^$1=" "$DESIGN_FILE"; }
+
+design_json() {
+	vendo_name="$(field vendo_name)"; saved vendo_name || vendo_name="$PORTAL_TITLE"
+	wifi_name="$(field wifi_name)"; saved wifi_name || wifi_name="$GUEST_SSID"
+	style="$(field style)"; [ -n "$style" ] || style=classic
+	accent="$(field accent)"; [ -n "$accent" ] || accent="#0ea5e9"
+	size="$(field size)"; [ -n "$size" ] || size=medium
+	instructions="$(field instructions)"
+	saved instructions \
+		|| instructions="Connect to the WiFi, then scan the QR code or enter the code under Use Voucher."
+	flag() { v="$(field "$1")"; [ -n "$v" ] || v="$2"; [ "$v" = "1" ] && echo true || echo false; }
+	logo_v="$(field logo_v)"; case "$logo_v" in ''|*[!0-9]*) logo_v=0 ;; esac
+	json_header
+	printf '{"status":"ok","design":{"vendo_name":"%s","tagline":"%s","contact":"%s","wifi_name":"%s","instructions":"%s","accent":"%s","style":"%s","size":"%s","show_logo":%s,"show_qr":%s,"show_price":%s,"show_speed":%s},"has_logo":%s,"logo_v":%s}\n' \
+		"$vendo_name" "$(field tagline)" "$(field contact)" "$wifi_name" "$instructions" "$accent" "$style" "$size" \
+		"$(flag show_logo 1)" "$(flag show_qr 1)" "$(flag show_price 1)" "$(flag show_speed 1)" \
+		"$([ -s "$LOGO_FILE" ] && echo true || echo false)" "$logo_v"
+}
+
+bump_logo_v() {
+	v="$(field logo_v)"; case "$v" in ''|*[!0-9]*) v=0 ;; esac
+	set_field logo_v $(( v + 1 ))
+}
+
+# Replaces (or adds) one key in the design file.
+set_field() {
+	mkdir -p "$DATA_DIR"
+	touch "$DESIGN_FILE"
+	{ grep -v "^$1=" "$DESIGN_FILE"; printf '%s=%s\n' "$1" "$2"; } > "$DESIGN_FILE.tmp" \
+		&& mv "$DESIGN_FILE.tmp" "$DESIGN_FILE"
+}
+
+if [ "$REQUEST_METHOD" = "GET" ]; then
+	if [ "$(qs_get logo)" = "1" ]; then
+		if [ -s "$LOGO_FILE" ]; then
+			printf 'Content-Type: image/png\r\nCache-Control: private, max-age=31536000, immutable\r\n\r\n'
+			cat "$LOGO_FILE"
+		else
+			printf 'Status: 404 Not Found\r\nContent-Type: text/plain\r\n\r\nno logo set\n'
+		fi
+		exit 0
+	fi
+	design_json
+	exit 0
+fi
+
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+content_length="${CONTENT_LENGTH:-0}"
+case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
+
+case "$CONTENT_TYPE" in
+image/png*)
+	[ "$content_length" -gt 0 ] || fail "no image provided"
+	[ "$content_length" -le 524288 ] || fail "logo too large (max 512KB)"
+	mkdir -p "$DATA_DIR"
+	if ! head -c "$content_length" > "$LOGO_FILE.tmp" || [ ! -s "$LOGO_FILE.tmp" ]; then
+		rm -f "$LOGO_FILE.tmp"
+		fail "could not read image"
+	fi
+	mv "$LOGO_FILE.tmp" "$LOGO_FILE"
+	bump_logo_v
+	design_json
+	exit 0
+	;;
+esac
+
+[ "$content_length" -le 8192 ] || fail "request too large"
+body="$(head -c "$content_length")"
+str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -n 1; }
+bool() { echo "$body" | grep -qE "\"$1\" *: *(true|1)" && echo 1 || echo 0; }
+# Free text: no quotes, backslashes or control characters (they'd break the
+# file or the JSON), trimmed, and capped at $2 bytes.
+text() { str "$1" | tr -d '"\\' | tr -d '\000-\037' | sed 's/^ *//; s/ *$//' | cut -c "1-$2"; }
+
+case "$(str action)" in
+remove-logo)
+	rm -f "$LOGO_FILE"
+	bump_logo_v
+	design_json
+	exit 0
+	;;
+save) ;;
+*) fail "unknown action" ;;
+esac
+
+accent="$(str accent)"
+echo "$accent" | grep -qE '^#[0-9a-fA-F]{6}$' || fail "pick a colour"
+style="$(str style)"
+case "$style" in classic|bold|minimal) ;; *) fail "unknown style" ;; esac
+size="$(str size)"
+case "$size" in large|medium|small) ;; *) fail "unknown voucher size" ;; esac
+
+logo_v="$(field logo_v)"
+mkdir -p "$DATA_DIR"
+{
+	printf 'vendo_name=%s\n' "$(text vendo_name 60)"
+	printf 'tagline=%s\n' "$(text tagline 80)"
+	printf 'contact=%s\n' "$(text contact 80)"
+	printf 'wifi_name=%s\n' "$(text wifi_name 40)"
+	printf 'instructions=%s\n' "$(text instructions 200)"
+	printf 'accent=%s\n' "$accent"
+	printf 'style=%s\n' "$style"
+	printf 'size=%s\n' "$size"
+	for f in show_logo show_qr show_price show_speed; do printf '%s=%s\n' "$f" "$(bool "$f")"; done
+	if [ -n "$logo_v" ]; then printf 'logo_v=%s\n' "$logo_v"; fi
+} > "$DESIGN_FILE.tmp" && mv "$DESIGN_FILE.tmp" "$DESIGN_FILE"
+
+design_json

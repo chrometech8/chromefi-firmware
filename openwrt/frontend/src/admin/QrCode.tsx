@@ -1,6 +1,14 @@
 import { useMemo } from 'react'
 import qrcode from 'qrcode-generator'
 
+// What a voucher's QR opens. Customers scan it once they're on the vendo's
+// WiFi; the portal reads ?voucher= and redeems it for them. A fixed address,
+// because clients always reach the portal at 10.0.0.1 (see gen-nft.sh), even
+// when the admin page itself was opened some other way.
+export function voucherUrl(code: string) {
+  return `http://10.0.0.1/?voucher=${encodeURIComponent(code)}`
+}
+
 type QrCodeProps = {
   value: string
   /** Rendered width and height in CSS pixels. */
