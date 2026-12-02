@@ -1,0 +1,6 @@
+# Flash dumps and serial logs never go in git: dumps contain each unit's
+# ART (radio calibration + MACs) and its saved settings.
+work/
+*.bin
+*.done
+*.log

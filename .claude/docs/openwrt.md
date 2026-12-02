@@ -22,6 +22,10 @@ The guest WiFi is open, so every customer shares the LAN with the router's servi
 - New shared secrets must pass `secret_is_weak` (16+ chars, not a MAC). The Flasher generates random 24-char ones. Never derive a secret from anything observable.
 - Admin login locks a client IP for 5 minutes after 5 wrong passwords; the session cookie is `SameSite=Strict`. The default `admin` password is intentional; don't force a change.
 
+## Hardware recovery
+
+Newer CF-EW71 v2 batches use Puya flash (JEDEC `85 20 18`), which no published COMFAST stock kernel supports: flashing stock bricks them (kernel panic, no network). Recover over UART + U-Boot TFTP. U-Boot runs at ~121400 baud and only uses the WAN port. Runbook and tools: `openwrt/tools/recovery/README.md`, which also covers dumping the stock firmware from a new unit before ChromeFi goes on it.
+
 ## Conventions
 
 CGI scripts are BusyBox `ash`: no bashisms, no arrays, no `[[ ]]`. Source the shared helpers instead of duplicating logic between endpoints. Every endpoint returns JSON with the correct `Content-Type` header, including on errors.
