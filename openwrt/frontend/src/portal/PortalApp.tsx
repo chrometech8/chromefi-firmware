@@ -8,7 +8,10 @@ import landingMusicMp3 from '../assets/landing-music.mp3'
 import machineOfflineMp3 from '../assets/machine-offline.mp3'
 import { ApiError } from '../api.ts'
 import { DEFAULT_THEME, getTheme, type Theme } from '../themes.ts'
-import { decodeQrPhoto, voucherCodeFromQr } from './scanQr.ts'
+import { decodeQrPhoto, inSignInWindow, voucherCodeFromQr } from './scanQr.ts'
+
+// Fixed for the life of the page, so computed once rather than per render.
+const signInWindow = inSignInWindow()
 import {
   CameraIcon,
   ChevronIcon,
@@ -936,17 +939,29 @@ export function PortalApp() {
 
       <Modal open={voucherOpen} onClose={() => setVoucherOpen(false)} title="Use Voucher">
         <div className="flex flex-col gap-4">
-          <Button
-            variant="secondary"
-            onPress={() => scanInputRef.current?.click()}
-            loading={scanBusy}
-            disabled={voucherBusy}
-          >
-            <span className="flex items-center justify-center gap-2">
-              <CameraIcon className="size-5" />
-              Scan QR Code
-            </span>
-          </Button>
+          {signInWindow ? (
+            // No camera in the Wi-Fi sign-in window (see inSignInWindow);
+            // the phone's Camera app opens the voucher link instead.
+            <div className="flex items-start gap-3 rounded-xl bg-white/10 p-3 text-sm">
+              <CameraIcon className="mt-0.5 size-5 shrink-0" />
+              <span>
+                <strong>Have a voucher QR?</strong> Open your phone's <strong>Camera</strong> app and point it at the
+                QR, then tap the link that appears. Your time is added automatically.
+              </span>
+            </div>
+          ) : (
+            <Button
+              variant="secondary"
+              onPress={() => scanInputRef.current?.click()}
+              loading={scanBusy}
+              disabled={voucherBusy}
+            >
+              <span className="flex items-center justify-center gap-2">
+                <CameraIcon className="size-5" />
+                Scan QR Code
+              </span>
+            </Button>
+          )}
           <input
             ref={scanInputRef}
             type="file"
