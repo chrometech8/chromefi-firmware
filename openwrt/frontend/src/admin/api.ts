@@ -54,7 +54,8 @@ export type Transaction =
   | { epoch: number; source: 'coin'; mac: string; pesos: number; added_secs: number }
   | { epoch: number; source: 'voucher'; mac: string; code: string; added_secs: number }
 
-export type Voucher = { code: string; seconds: number; created: number; used: number; used_mac: string }
+/** mbps 0: the voucher gives no speed of its own (the coin-rate speed applies). */
+export type Voucher = { code: string; seconds: number; created: number; used: number; used_mac: string; mbps: number }
 
 export type LicenseState = 'trial' | 'active' | 'expired'
 
@@ -97,8 +98,8 @@ export const reboot = () => apiJson<{}>(apiPost('reboot'))
 export const shutdown = () => apiJson<{}>(apiPost('shutdown'))
 
 export const getVouchers = () => apiJson<{ vouchers: Voucher[] }>(apiGet('vouchers'))
-export const generateVouchers = (seconds: number, count: number) =>
-  apiJson<{ codes: string[] }>(apiPost('vouchers', { action: 'generate', seconds, count }))
+export const generateVouchers = (seconds: number, count: number, mbps: number) =>
+  apiJson<{ codes: string[] }>(apiPost('vouchers', { action: 'generate', seconds, count, mbps }))
 export const revokeVoucher = (code: string) => apiJson<{}>(apiPost('vouchers', { action: 'revoke', code }))
 
 export const getLicenseStatus = () => apiJson<LicenseStatus>(apiGet('license-status'))

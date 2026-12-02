@@ -95,8 +95,13 @@ PORTAL_BG_FILE="$DATA_DIR/portal_bg.jpg"
 # since a pause is meant to last up to PAUSE_MAX_SECS below, not just
 # until the next reboot. See pause_session()/resume_session().
 PAUSED_SESSIONS_FILE="$DATA_DIR/paused_sessions.txt"
+# One file per device (named like the session files) holding the Mbps cap
+# of the speed voucher it redeemed. While one exists the device gets that
+# cap instead of its coin-rate tier. Persistent so a paused voucher
+# session resumes at its voucher speed. See set_voucher_speed().
+VSPEED_DIR="$DATA_DIR/vspeed"
 
-mkdir -p "$SESSIONS_DIR" "$DATA_DIR"
+mkdir -p "$SESSIONS_DIR" "$DATA_DIR" "$VSPEED_DIR"
 touch "$TRANSACTIONS_LOG" "$VOUCHERS_FILE" "$BLOCKED_FILE" "$PAUSED_SESSIONS_FILE"
 if [ ! -s "$RATES_FILE" ]; then
 	printf '5 30 5\n10 60 10\n20 120 20\n' > "$RATES_FILE"
@@ -231,7 +236,85 @@ apply_tier() {
 	# relying on `add` to refresh an existing element's timeout in place -
 	# same pattern the `allow` set itself already uses for this reason.
 	[ "$old_amount" != "0" ] && nft delete element inet pisowifi "tier_$old_amount" "{ $ip }" 2>/dev/null
+	# A speed voucher's cap replaces the coin-rate tier while it lasts.
+	_at_vm="$(voucher_mbps "$mac")"
+	if [ "$_at_vm" -gt 0 ]; then
+		ensure_vspeed_set "$_at_vm" || return
+		nft delete element inet pisowifi "vspd_$_at_vm" "{ $ip }" 2>/dev/null
+		nft add element inet pisowifi "vspd_$_at_vm" "{ $ip timeout ${ttl}s }" 2>/dev/null
+		return
+	fi
 	[ "$new_amount" != "0" ] && nft add element inet pisowifi "tier_$new_amount" "{ $ip timeout ${ttl}s }" 2>/dev/null
+}
+
+_vspeed_file() {
+	# Same name as the session file, without needing cgi-common.sh's
+	# sanitize_mac (gen-nft.sh sources only this file).
+	echo "$VSPEED_DIR/$(echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:' | tr ':' '-')"
+}
+
+# The Mbps cap of the speed voucher a device redeemed, or 0 if it has none
+# (it then gets its coin-rate tier, or no cap for a voucher-only session).
+voucher_mbps() {
+	_vm_f="$(_vspeed_file "$1")"
+	_vm_v=0
+	[ -f "$_vm_f" ] && read -r _vm_v < "$_vm_f"
+	case "$_vm_v" in ''|*[!0-9]*) _vm_v=0 ;; esac
+	echo "$_vm_v"
+}
+
+# Creates the nft set vspd_<N> and its per-client meters for an N Mbps
+# voucher speed, on first use. Voucher speeds are free-form, so unlike the
+# coin tiers they can't all be declared up front in gen-nft.sh; this adds
+# them to its (initially empty) vspeed chain instead. A table rebuild
+# empties that chain, and gen-nft.sh's re-admit loop calls this again.
+ensure_vspeed_set() {
+	_es_n="$1"
+	nft list set inet pisowifi "vspd_$_es_n" >/dev/null 2>&1 && return 0
+	_es_lock="$STATE_DIR/vspeed.lock"
+	_es_tries=0
+	while ! mkdir "$_es_lock" 2>/dev/null; do
+		_es_tries=$(( _es_tries + 1 ))
+		[ "$_es_tries" -gt 10 ] && break
+		sleep 1
+	done
+	if ! nft list set inet pisowifi "vspd_$_es_n" >/dev/null 2>&1; then
+		_es_wan="$(resolve_wan_iface)"
+		_es_kb=$(( _es_n * 1000 / 8 ))
+		[ "$_es_kb" -lt 1 ] && _es_kb=1
+		cat > "$STATE_DIR/vspeed.nft" <<EOF
+add set inet pisowifi vspd_$_es_n { type ipv4_addr; flags dynamic,timeout; size 1024; }
+add rule inet pisowifi vspeed iifname "$LAN_IFACE" oifname "$_es_wan" ip saddr @vspd_$_es_n meter vup_$_es_n { ip saddr limit rate over ${_es_kb} kbytes/second } drop
+add rule inet pisowifi vspeed iifname "$_es_wan" oifname "$LAN_IFACE" ip daddr @vspd_$_es_n meter vdown_$_es_n { ip daddr limit rate over ${_es_kb} kbytes/second } drop
+EOF
+		nft -f "$STATE_DIR/vspeed.nft" 2>/dev/null \
+			|| logger -t chromefi "could not create voucher speed set vspd_$_es_n"
+	fi
+	rmdir "$_es_lock" 2>/dev/null
+	nft list set inet pisowifi "vspd_$_es_n" >/dev/null 2>&1
+}
+
+# Takes a device out of its voucher-speed set, keeping the record (pause).
+_vspeed_unset_ip() {
+	_vu_n="$(voucher_mbps "$1")"
+	[ "$_vu_n" -gt 0 ] || return 0
+	_vu_ip="$(ip_for_mac "$1")"
+	[ -n "$_vu_ip" ] && nft delete element inet pisowifi "vspd_$_vu_n" "{ $_vu_ip }" 2>/dev/null
+	return 0
+}
+
+# Gives a device the speed of the voucher it just redeemed. Call before
+# apply_tier, which then moves it into the matching vspd_<N> set.
+set_voucher_speed() {
+	_vspeed_unset_ip "$1"
+	echo "$2" > "$(_vspeed_file "$1")"
+}
+
+# Drops a device's voucher speed (session ended, or it paid with coins and
+# so moves to the coin-rate tier).
+clear_voucher_speed() {
+	_vspeed_unset_ip "$1"
+	rm -f "$(_vspeed_file "$1")"
 }
 
 # Turns whatever's in PENDING_COINS_FILE (one coin amount per line) into
@@ -277,6 +360,8 @@ commit_pending_coins() {
 	echo "$new_expiry $new_pesos" > "$session_file"
 	nft delete element inet pisowifi allow "{ $target_mac }" 2>/dev/null
 	nft add element inet pisowifi allow "{ $target_mac timeout ${new_total}s }"
+	# Paying with coins moves a speed-voucher session to the coin-rate tier.
+	clear_voucher_speed "$target_mac"
 	apply_tier "$target_mac" "$existing_pesos" "$new_pesos" "$new_total"
 
 	rm -f "$PENDING_COINS_FILE"
@@ -304,6 +389,7 @@ end_session() {
 		fi
 		rm -f "$session_file"
 	fi
+	clear_voucher_speed "$mac"
 	nft delete element inet pisowifi allow "{ $mac }" 2>/dev/null
 
 	# Also release them if they happen to be mid-payment right now.
@@ -395,6 +481,8 @@ _pause_session_locked() {
 		ip="$(ip_for_mac "$mac")"
 		[ -n "$ip" ] && nft delete element inet pisowifi "tier_$tier_amount" "{ $ip }" 2>/dev/null
 	fi
+	# Keeps the voucher-speed record, so resume (apply_tier) restores it.
+	_vspeed_unset_ip "$mac"
 	nft delete element inet pisowifi allow "{ $mac }" 2>/dev/null
 	rm -f "$session_file"
 

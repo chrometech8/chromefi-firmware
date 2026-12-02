@@ -93,6 +93,11 @@ EOF
 done < "$RATES_FILE"
 
 cat >> "$RULES_FILE" <<EOF
+	# Speed-voucher caps: ensure_vspeed_set() in config.sh adds a vspd_<N>
+	# set and its meters here the first time an N Mbps voucher is used.
+	chain vspeed {
+	}
+
 	chain prerouting {
 		type nat hook prerouting priority dstnat - 5; policy accept;
 		# $PORTAL_ADDR is the router's address as far as every client is
@@ -125,6 +130,7 @@ EOF
 done < "$RATES_FILE"
 
 cat >> "$RULES_FILE" <<EOF
+		jump vspeed
 		iifname "$LAN_IFACE" ether saddr @allow counter accept
 		iifname "$LAN_IFACE" oifname "$WAN_IFACE" counter reject
 	}
@@ -158,6 +164,11 @@ for f in "$SESSIONS_DIR"/*; do
 
 	nft add element inet pisowifi allow "{ $mac timeout ${remaining}s }" 2>/dev/null
 	[ -z "$ip" ] && continue
+	vm="$(voucher_mbps "$mac")"
+	if [ "$vm" -gt 0 ] && ensure_vspeed_set "$vm"; then
+		nft add element inet pisowifi "vspd_$vm" "{ $ip timeout ${remaining}s }" 2>/dev/null
+		continue
+	fi
 	set -- $(tier_for_pesos "${total_pesos:-0}")
 	tier_amount="$1"
 	[ "$tier_amount" != "0" ] && nft add element inet pisowifi "tier_$tier_amount" "{ $ip timeout ${remaining}s }" 2>/dev/null

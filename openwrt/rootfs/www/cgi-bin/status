@@ -24,6 +24,8 @@ if [ -n "$mac" ]; then
 		[ "$remaining" -lt 0 ] && remaining=0
 		set -- $(tier_for_pesos "${total_pesos:-0}")
 		mbps="$3"
+		vm="$(voucher_mbps "$mac")"
+		[ "$vm" -gt 0 ] && mbps="$vm"
 	fi
 
 	set -- $(paused_read "$mac")
