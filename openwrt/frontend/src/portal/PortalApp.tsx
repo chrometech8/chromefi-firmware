@@ -623,11 +623,11 @@ export function PortalApp() {
     }
   }
 
-  async function handleRedeem() {
+  async function redeemCode(code: string) {
     setVoucherError(undefined)
     setVoucherBusy(true)
     try {
-      await redeemVoucher(voucherCode)
+      await redeemVoucher(code)
       setVoucherOpen(false)
       setVoucherCode('')
     } catch (err) {
@@ -636,6 +636,31 @@ export function PortalApp() {
       setVoucherBusy(false)
     }
   }
+
+  function handleRedeem() {
+    void redeemCode(voucherCode)
+  }
+
+  // A voucher QR (admin Vouchers page) opens /?voucher=CODE: redeem it
+  // straight away, showing the voucher dialog so a failure (already used,
+  // mistyped link) is explained and the code can be retried by hand. The
+  // parameter is dropped from the address first, so a reload doesn't try
+  // the same code again. The ref keeps React's dev double-mount from
+  // redeeming twice.
+  const qrVoucherHandledRef = useRef(false)
+  useEffect(() => {
+    if (qrVoucherHandledRef.current) return
+    qrVoucherHandledRef.current = true
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('voucher')?.trim().toUpperCase()
+    if (!code) return
+    params.delete('voucher')
+    const query = params.toString()
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`)
+    setVoucherCode(code)
+    setVoucherOpen(true)
+    void redeemCode(code)
+  }, [])
 
   if (status?.blocked) {
     return <BlockedView portalTitle={portalTitle} theme={theme} />

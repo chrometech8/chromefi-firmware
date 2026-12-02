@@ -28,12 +28,13 @@ fi
 now_ts="$(now)"
 match_line=""
 rest_lines=""
-while read -r v_code v_secs v_created v_used v_used_mac; do
+while read -r v_code v_secs v_created v_used v_used_mac v_mbps _; do
 	[ -z "$v_code" ] && continue
+	case "$v_mbps" in ''|*[!0-9]*) v_mbps=0 ;; esac
 	if [ "$v_code" = "$code" ] && [ -z "$match_line" ]; then
-		match_line="$v_code $v_secs $v_created $v_used $v_used_mac"
+		match_line="$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps"
 	else
-		rest_lines="$rest_lines$v_code $v_secs $v_created $v_used $v_used_mac
+		rest_lines="$rest_lines$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps
 "
 	fi
 done < "$VOUCHERS_FILE"
@@ -45,7 +46,9 @@ fi
 
 set -- $match_line
 v_secs="$2"
+v_created="$3"
 v_used="$4"
+v_mbps="$6"
 if [ "$v_used" != "0" ]; then
 	echo '{"status":"error","message":"voucher already used"}'
 	exit 0
@@ -67,10 +70,18 @@ new_expiry=$(( now_ts + new_total ))
 echo "$new_expiry $existing_pesos" > "$session_file"
 nft delete element inet pisowifi allow "{ $mac }" 2>/dev/null
 nft add element inet pisowifi allow "{ $mac timeout ${new_total}s }"
+# A speed voucher sets the device's cap (replacing any earlier voucher
+# speed). A plain voucher keeps the speed of a session still running, but
+# a fresh session must not inherit a speed left over from an old one.
+if [ "$v_mbps" -gt 0 ]; then
+	set_voucher_speed "$mac" "$v_mbps"
+elif [ "$remaining" -le 0 ]; then
+	clear_voucher_speed "$mac"
+fi
 apply_tier "$mac" "$existing_pesos" "$existing_pesos" "$new_total"
 
 # Mark the voucher used (rewrite the file with this line updated).
-printf '%s%s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$3" "$now_ts" "$mac" > "$VOUCHERS_FILE"
+printf '%s%s %s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$v_created" "$now_ts" "$mac" "$v_mbps" > "$VOUCHERS_FILE"
 echo "$now_ts voucher $mac $code $v_secs" >> "$TRANSACTIONS_LOG"
 
-printf '{"status":"ok","mac":"%s","added_secs":%s,"total_secs":%s}\n' "$mac" "$v_secs" "$new_total"
+printf '{"status":"ok","mac":"%s","added_secs":%s,"total_secs":%s,"mbps":%s}\n' "$mac" "$v_secs" "$new_total" "$v_mbps"

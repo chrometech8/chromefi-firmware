@@ -42,6 +42,8 @@ ip -4 neigh show dev "$LAN_IFACE" 2>/dev/null | awk '
 			[ "$remaining" -lt 0 ] && remaining=0
 			set -- $(tier_for_pesos "${total_pesos:-0}")
 			mbps="$3"
+			vm="$(voucher_mbps "$mac")"
+			[ "$vm" -gt 0 ] && mbps="$vm"
 		fi
 
 		up="$(awk -v ip="$ip" '$1==ip {print $2}' "$up_tmp")"
