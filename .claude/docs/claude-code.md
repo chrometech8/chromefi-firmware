@@ -8,6 +8,8 @@ Match the rigor to the decision. A change to how the router, ESP32 and Flasher t
 
 **Verify before reporting done.** For a CGI/shell change, run it through the devserver and check the actual response (see `openwrt.md`). For ESP32 and Flasher changes that can't be run here, say plainly what was and wasn't verified.
 
+**Skills** (`.claude/skills/`): `devserver` runs and checks the router CGI scripts locally, `release-guide` works out which release workflows a change needs (advice only). Use them instead of rediscovering those steps.
+
 **Git and secrets.** The user pulls and pushes; don't push from the session. Never run a destructive git command unless explicitly asked. Never write a secret value (`ESP32_SHARED_SECRET`, `FIRMWARE_CI_INGEST_TOKEN`, Wi-Fi passwords, manager credentials) into a commit message, a doc, or any output; refer to it by name only.
 
 `.claude/settings.local.json` and `.claude/docs/ticket-workflow.md` are personal and gitignored.
