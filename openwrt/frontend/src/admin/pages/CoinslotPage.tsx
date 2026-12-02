@@ -16,8 +16,6 @@ function isValidPin(value: string) {
 }
 
 export function CoinslotPage() {
-  const [mac, setMac] = useState('')
-  const [ip, setIp] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [coinPin, setCoinPin] = useState('')
   const [relayPin, setRelayPin] = useState('')
@@ -31,8 +29,6 @@ export function CoinslotPage() {
 
   useEffect(() => {
     getSettings().then((s) => {
-      setMac(s.esp32_mac)
-      setIp(s.esp32_ip)
       setEnabled(!!s.coinslot_enabled)
       setCoinPin(String(s.esp32_coin_pin))
       setRelayPin(String(s.esp32_relay_pin))
@@ -99,11 +95,9 @@ export function CoinslotPage() {
     setBusy(true)
     try {
       await saveSettings({
-        // esp32_mac is deliberately not sent from here any more - it's
-        // auto-derived on the router from the Shared Secret set on the
-        // Settings page (see save-settings), so this page only owns the
-        // Reserved IP half of pairing.
-        esp32_ip: ip,
+        // No ESP32 MAC or IP here: the MAC comes from the Shared Secret on
+        // the Settings page and the router learns the IP from the ESP32's
+        // own signed polls (cgi-common.sh), so neither needs entering.
         esp32_coin_pin: parseInt(coinPin, 10),
         esp32_relay_pin: parseInt(relayPin, 10),
         relay_active_window_secs: windowSecs,
@@ -134,20 +128,6 @@ export function CoinslotPage() {
             hint={toggleBusy ? 'Saving...' : enabled ? 'Customers can pay with coins' : 'Coin payments are disabled'}
             disabled={toggleBusy}
           />
-        </div>
-      </Card>
-
-      <Card>
-        <Text variant="title">ESP32 Coin Controller</Text>
-        <div className="mt-3 flex max-w-sm flex-col gap-4">
-          <TextField
-            label="MAC address"
-            value={mac || 'Not paired yet'}
-            onChange={() => {}}
-            disabled
-            hint="Paired automatically once a Shared Secret is set on the Settings page - nothing to enter here"
-          />
-          <TextField label="Reserved IP" value={ip} onChange={setIp} />
         </div>
       </Card>
 
