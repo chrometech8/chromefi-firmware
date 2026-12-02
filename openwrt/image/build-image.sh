@@ -112,6 +112,13 @@ mkdir -p "$MERGED"
 cp -a "$HERE/../rootfs/." "$MERGED/"
 cp -a "$FRONTEND_DIST/." "$MERGED/www/"
 
+# Ship code executable in the image itself. On the device these files are
+# served read-only from the squashfs (/etc/init.d/chromefi-codelock), so
+# they can't be chmod'ed there - and git on Windows checkouts drops the
+# exec bit anyway. Everything else (configs, frontend assets) stays 0644.
+chmod 0755 "$MERGED"/www/cgi-bin/* "$MERGED"/etc/pisowifi/*.sh \
+	"$MERGED"/etc/init.d/* "$MERGED"/etc/uci-defaults/*
+
 # Read by cgi-bin/system-health (dashboard display) and cgi-bin/
 # check-firmware-update (compared against ChromeFi Manager's latest
 # published version) -- the one place this build's actual version number
@@ -120,7 +127,7 @@ echo "$CHROMEFI_VERSION" > "$MERGED/etc/chromefi-version"
 
 make image \
 	PROFILE="$PROFILE" \
-	PACKAGES="uhttpd curl jsonfilter" \
+	PACKAGES="uhttpd curl jsonfilter kmod-nft-bridge" \
 	FILES="$MERGED"
 
 mkdir -p "$OUTPUT_DIR"

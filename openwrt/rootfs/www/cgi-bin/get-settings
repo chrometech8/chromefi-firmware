@@ -7,7 +7,10 @@ minutes_per_peso=$(( RATE_SECONDS_PER_PESO / 60 ))
 portal_bg=0
 [ -s "$PORTAL_BG_FILE" ] && portal_bg=1
 
+secret_weak=0
+secret_is_weak "$SHARED_SECRET" && secret_weak=1
+
 json_header
-printf '{"status":"ok","minutes_per_peso":%s,"esp32_mac":"%s","esp32_ip":"%s","portal_title":"%s","shared_secret":"%s","coinslot_enabled":%s,"esp32_coin_pin":%s,"esp32_relay_pin":%s,"relay_active_window_secs":%s,"guest_ssid":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s}\n' \
-	"$minutes_per_peso" "$ESP32_MAC" "$ESP32_IP" "$PORTAL_TITLE" "$SHARED_SECRET" "$COINSLOT_ENABLED" \
+printf '{"status":"ok","minutes_per_peso":%s,"esp32_mac":"%s","esp32_ip":"%s","portal_title":"%s","shared_secret":"%s","secret_weak":%s,"coinslot_enabled":%s,"esp32_coin_pin":%s,"esp32_relay_pin":%s,"relay_active_window_secs":%s,"guest_ssid":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s}\n' \
+	"$minutes_per_peso" "$ESP32_MAC" "$ESP32_IP" "$PORTAL_TITLE" "$SHARED_SECRET" "$secret_weak" "$COINSLOT_ENABLED" \
 	"$ESP32_COIN_PIN" "$ESP32_RELAY_PIN" "$RELAY_ACTIVE_WINDOW_SECS" "$GUEST_SSID" "$THEME" "$portal_bg" "$PORTAL_BG_V"

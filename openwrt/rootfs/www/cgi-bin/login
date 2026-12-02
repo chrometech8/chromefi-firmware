@@ -1,14 +1,48 @@
 #!/bin/sh
 . /etc/pisowifi/admin-common.sh
 
+# Brute-force guard: after LOGIN_MAX_FAILS wrong passwords from one client
+# IP within LOGIN_WINDOW_SECS, refuse further attempts from it until the
+# window passes, and slow every wrong guess down. Kept in tmpfs (cleared
+# on reboot), keyed by client IP so one guessing customer can't lock the
+# owner out from a different device.
+LOGIN_MAX_FAILS=5
+LOGIN_WINDOW_SECS=300
+LOGIN_FAIL_DIR="$STATE_DIR/login_fail"
+mkdir -p "$LOGIN_FAIL_DIR"
+fail_file="$LOGIN_FAIL_DIR/$(printf '%s' "$REMOTE_ADDR" | tr -cd '0-9a-fA-F.:' | tr ':' '_')"
+
+now_ts="$(now)"
+fails=0
+first_ts="$now_ts"
+if [ -f "$fail_file" ]; then
+	read -r fails first_ts < "$fail_file"
+	case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
+	case "$first_ts" in ''|*[!0-9]*) first_ts="$now_ts" ;; esac
+	if [ $(( now_ts - first_ts )) -ge "$LOGIN_WINDOW_SECS" ]; then
+		fails=0
+		first_ts="$now_ts"
+	fi
+fi
+
+if [ "$fails" -ge "$LOGIN_MAX_FAILS" ]; then
+	wait_mins=$(( (LOGIN_WINDOW_SECS - (now_ts - first_ts) + 59) / 60 ))
+	json_header
+	printf '{"status":"error","message":"too many wrong passwords - try again in %s minute(s)"}\n' "$wait_mins"
+	exit 0
+fi
+
 body="$(head -c "${CONTENT_LENGTH:-0}")"
 password="$(echo "$body" | sed -n 's/.*"password" *: *"\([^"]*\)".*/\1/p')"
 
 if [ -n "$password" ] && [ "$(sha256_hex "chromefi:$password")" = "$ADMIN_PASSWORD_HASH" ]; then
+	rm -f "$fail_file"
 	create_admin_session
 	json_header
 	echo '{"status":"ok"}'
 else
+	echo "$(( fails + 1 )) $first_ts" > "$fail_file"
+	sleep 2
 	json_header
 	echo '{"status":"error","message":"invalid password"}'
 fi

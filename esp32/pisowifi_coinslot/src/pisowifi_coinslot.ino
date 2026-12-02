@@ -130,6 +130,14 @@ bool applyConfigLine(const String& line, String& err) {
     err = "secret must not be empty";
     return false;
   }
+  if (secret.length() < 16) {
+    // Matches the router's secret_is_weak(): older Flasher builds sent
+    // this unit's own MAC (12 hex chars) as the secret, which anyone on
+    // the WiFi can read and use to forge coin credits. Refuse it so an
+    // outdated Flasher fails loudly instead of provisioning a weak secret.
+    err = "secret too short (need 16+ chars) - update the ChromeFi Flasher";
+    return false;
+  }
 
   int coinPin = coinPinStr.toInt();
   int relayPin = relayPinStr.toInt();

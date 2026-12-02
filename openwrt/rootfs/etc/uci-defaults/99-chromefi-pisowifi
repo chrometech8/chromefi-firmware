@@ -84,7 +84,13 @@ uci commit wireless
 # exits, so the committed config still takes effect - just one step later
 # and off this script's own execution path.
 
-chmod +x /www/cgi-bin/* /etc/pisowifi/*.sh /etc/init.d/pisowifi 2>/dev/null
+# The image build already ships these executable (build-image.sh). Only
+# chmod what isn't: on OpenWrt's overlay even a no-op chmod copies the file
+# into the writable layer, and the code lock (chromefi-codelock) wants
+# every code file to stay the read-only one from the image.
+for f in /www/cgi-bin/* /etc/pisowifi/*.sh /etc/init.d/pisowifi; do
+	[ -f "$f" ] && [ ! -x "$f" ] && chmod +x "$f" 2>/dev/null
+done
 
 /etc/init.d/pisowifi enable
 /etc/init.d/pisowifi start

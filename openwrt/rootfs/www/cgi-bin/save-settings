@@ -54,18 +54,17 @@ relay_active_window_secs="$(field_num relay_active_window_secs)"
 guest_ssid="$(field_str guest_ssid)"
 theme="$(field_str theme)"
 
-# The ChromeFi Flasher auto-derives a device's shared secret from its own
-# MAC with colons stripped (e.g. "4CC382E5164C"), when the Shared Secret
-# field is left blank at provisioning time. If that's what's being saved
-# here and esp32_mac wasn't ALSO given explicitly, re-derive it (colons
-# re-inserted) so the admin only has to paste the one value instead of
-# entering the MAC separately on the Coinslot page too.
-if [ -z "$esp32_mac" ]; then
+# A NEW shared secret must be strong and URL-safe (the ESP32 sends it as a
+# raw query-string value; qs_get does no percent-decoding). The one already
+# saved is always accepted back unchanged - the Settings page re-sends it
+# on every save, and a unit still paired with an old MAC-derived secret
+# must keep working until it's re-provisioned (get-settings flags it as
+# weak so the dashboard can warn about it).
+if [ -n "$shared_secret" ] && [ "$shared_secret" != "$SHARED_SECRET" ]; then
 	case "$shared_secret" in
-		[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
-			esp32_mac="$(echo "$shared_secret" | sed 's/\(..\)/\1:/g; s/:$//' | tr 'a-z' 'A-Z')"
-			;;
+		*[!A-Za-z0-9_-]*) fail "shared secret may only contain letters, numbers, _ and -" ;;
 	esac
+	secret_is_weak "$shared_secret" && fail "shared secret is too weak - use the random secret the latest ChromeFi Flasher generates (at least 16 characters, not the ESP32's MAC)"
 fi
 
 [ -n "$minutes_per_peso" ] && [ "$minutes_per_peso" -le 0 ] && fail "minutes_per_peso must be positive"

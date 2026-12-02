@@ -1,0 +1,82 @@
+#!/bin/sh /etc/rc.common
+# Code lock: makes ChromeFi's own code read-only and tamper-proof.
+#
+# OpenWrt keeps the firmware image's files in a read-only squashfs (/rom)
+# with a writable overlay on top, so normally anyone with a shell can edit
+# /www/cgi-bin/* or /etc/pisowifi/*.sh and the change sticks forever. This
+# bind-mounts the image's own copies from /rom over those paths, read-only:
+#   - edits fail with "Read-only file system";
+#   - anything already modified in the overlay is ignored (and logged as
+#     tampering), so every boot runs exactly the code that was flashed;
+#   - the only way to change ChromeFi's code is a new firmware image
+#     (System -> Firmware Update, or sysupgrade).
+#
+# Deliberately NOT locked: /etc/config/* (settings) and
+# /etc/pisowifi/data/ (rates, vouchers, transactions, portal background) -
+# those are meant to change at runtime.
+#
+# root can still undo this with `/etc/init.d/chromefi-codelock stop`; it
+# stops casual or scripted tampering, not someone who already has the root
+# password. Requires the build to ship these files with their exec bits set
+# (image/build-image.sh), since the read-only copies can't be chmod'ed.
+
+START=11
+STOP=99
+
+LOCKED_DIRS="/www"
+
+# Individual files (not whole directories) where the same directory also
+# holds data that must stay writable, e.g. /etc/pisowifi/data/.
+locked_files() {
+	for f in /rom/etc/pisowifi/*.sh \
+		/rom/etc/init.d/pisowifi \
+		/rom/etc/init.d/chromefi-codelock \
+		/rom/etc/hotplug.d/iface/30-chromefi-lan-guard \
+		/rom/etc/chromefi-version; do
+		[ -f "$f" ] && echo "${f#/rom}"
+	done
+}
+
+is_mounted() {
+	awk -v p="$1" '$2 == p { found = 1 } END { exit !found }' /proc/mounts
+}
+
+report_if_tampered() {
+	command -v cmp >/dev/null 2>&1 || return 0
+	[ -e "$1" ] || return 0
+	cmp -s "/rom$1" "$1" || logger -t chromefi-codelock "tamper: $1 differs from the firmware image - ignoring the modified copy"
+}
+
+lock_path() {
+	p="$1"
+	is_mounted "$p" && return 0
+	mount -o bind "/rom$p" "$p" && mount -o remount,bind,ro "$p" ||
+		logger -t chromefi-codelock "could not lock $p"
+}
+
+start() {
+	# Only meaningful on a squashfs+overlay image with ChromeFi in /rom.
+	[ -d /rom/www/cgi-bin ] || return 0
+
+	for d in $LOCKED_DIRS; do
+		for f in /rom$d/cgi-bin/* /rom$d/index.html /rom$d/admin/index.html; do
+			[ -f "$f" ] && report_if_tampered "${f#/rom}"
+		done
+		lock_path "$d"
+	done
+
+	for f in $(locked_files); do
+		report_if_tampered "$f"
+		lock_path "$f"
+	done
+}
+
+stop() {
+	for f in $(locked_files); do
+		is_mounted "$f" && umount "$f"
+	done
+	for d in $LOCKED_DIRS; do
+		is_mounted "$d" && umount "$d"
+	done
+	return 0
+}

@@ -22,6 +22,19 @@ sanitize_mac() {
 	echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:'
 }
 
+# 0 (true) if a shared secret is too weak to protect the coin endpoints:
+# shorter than 16 chars, or exactly 12 hex digits - the ESP32's own MAC with
+# colons stripped, which older Flasher builds used as the secret. A MAC
+# can be read off the network, and anyone who has it can forge coins via
+# /cgi-bin/credit. The current Flasher generates a random 24-char secret.
+secret_is_weak() {
+	[ "${#1}" -lt 16 ] && return 0
+	case "$1" in
+		[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;;
+	esac
+	return 1
+}
+
 # Written by esp32-poll/credit on every successfully-authenticated request
 # (shared secret match) - tmpfs (STATE_DIR), not flash, since this gets
 # written roughly every 2s. The one signal cgi-bin/status's coinslot_online

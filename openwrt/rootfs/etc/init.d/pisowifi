@@ -14,6 +14,7 @@ start() {
 
 stop() {
 	nft delete table inet pisowifi 2>/dev/null
+	nft delete table bridge chromefi_guard 2>/dev/null
 }
 
 reload() {

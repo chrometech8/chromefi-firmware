@@ -15,7 +15,7 @@ if ! grep -qF "/etc/pisowifi/license-check.sh" "$CRONTAB_FILE"; then
 	echo "$CRON_LINE" >> "$CRONTAB_FILE"
 fi
 
-chmod +x /etc/pisowifi/license-check.sh 2>/dev/null
+[ -x /etc/pisowifi/license-check.sh ] || chmod +x /etc/pisowifi/license-check.sh 2>/dev/null
 
 /etc/init.d/cron enable
 /etc/init.d/cron restart

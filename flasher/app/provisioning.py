@@ -1,6 +1,19 @@
+import secrets
+import string
 import time
 
 import serial
+
+SECRET_ALPHABET = string.ascii_letters + string.digits
+SECRET_LENGTH = 24
+
+
+def generate_secret():
+    """A fresh random shared secret, unique per device. Letters and digits
+    only: the ESP32 sends it as a raw URL query value and the router does no
+    percent-decoding. Never derive it from anything observable like the MAC -
+    anyone on the WiFi can read a MAC and would then be able to forge coins."""
+    return "".join(secrets.choice(SECRET_ALPHABET) for _ in range(SECRET_LENGTH))
 
 
 def provision_device(port, router_host, router_port, shared_secret,
@@ -13,12 +26,11 @@ def provision_device(port, router_host, router_port, shared_secret,
     image itself (esp32/pisowifi_coinslot/src/config.h) rather than
     provisioned per device.
 
-    If shared_secret is falsy, it's derived from the device's own MAC
-    address (colons stripped) once that's known - the firmware prints
-    "MAC:<address>" right at boot, before "READY", on every device
-    including a brand-new one, so this is available in time for the same
-    provisioning pass. mac_fn is called with that address either way, so
-    the caller can offer it for pairing in the admin dashboard."""
+    If shared_secret is falsy, a random one is generated for this device
+    (generate_secret). secret_fn is called with whichever secret was used so
+    the caller can show it for pasting into the router's Settings page.
+    mac_fn is called with the device's MAC once seen (the firmware prints
+    "MAC:<address>" at boot), for the Coinslot page's DHCP reservation."""
     detected_mac = None
 
     try:
@@ -47,9 +59,8 @@ def provision_device(port, router_host, router_port, shared_secret,
                     candidate = text[4:].strip().upper()
                     # A real station MAC is never all-zero - the firmware
                     # itself waits briefly for a valid one before ever
-                    # printing this line, but if it still shows up this
-                    # guards against deriving every such device's shared
-                    # secret from the same degenerate, guessable value.
+                    # printing this line; ignore a placeholder if it
+                    # still shows up.
                     if candidate != "00:00:00:00:00:00":
                         detected_mac = candidate
                         mac_fn(detected_mac)
@@ -63,12 +74,13 @@ def provision_device(port, router_host, router_port, shared_secret,
 
             effective_secret = shared_secret
             if not effective_secret:
-                if not detected_mac:
-                    log_fn("ERROR: no shared secret given and the device's MAC was never seen - "
-                           "can't derive one to provision with")
-                    return False
-                effective_secret = detected_mac.replace(":", "")
-                log_fn(f"No shared secret given - deriving one from this device's MAC ({effective_secret})")
+                effective_secret = generate_secret()
+                log_fn("No shared secret given - generated a random one for this device "
+                       "(shown in the Shared Secret field; paste it into the router's Settings page)")
+            elif len(effective_secret) < 16 or any(c not in SECRET_ALPHABET + "_-" for c in effective_secret):
+                log_fn("ERROR: shared secret must be at least 16 characters of letters, numbers, _ or - "
+                       "(leave it blank to generate a strong random one)")
+                return False
 
             secret_fn(effective_secret)
             line = f"CFG:{router_host}|{router_port}|{effective_secret}|{coin_pin}|{relay_pin}\n"

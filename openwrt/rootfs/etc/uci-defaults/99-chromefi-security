@@ -1,0 +1,59 @@
+#!/bin/sh
+# Security hardening. Runs once on first boot after a flash AND once after
+# every in-place sysupgrade (uci-defaults from the new image always run), so
+# units already in the field get hardened by a normal firmware update too.
+# Sorted after 99-chromefi-pisowifi on purpose: that script (re)creates the
+# wireless sections tightened below.
+#
+# Threat model: the guest WiFi is open by design, so every customer's phone
+# sits on the same LAN as the router's own services. Before this, any
+# customer could SSH in as root with no password, edit the ChromeFi code,
+# scan the bridge for the ESP32's MAC (which older Flasher builds used as
+# the shared secret) and forge coin credits, or reach other customers'
+# phones directly.
+
+# --- Root password. A fresh OpenWrt image has NO root password, which let
+# anyone on the open WiFi SSH in as root. Set ChromeTech's support password
+# (stored only as this SHA-512 crypt hash, never in plain text). Re-applied
+# on every firmware update on purpose: if someone changes it on a unit to
+# lock ChromeTech out, the next update restores access.
+ROOT_HASH='$6$C4Eb7Ye4FeMIa6r$mUfPC7i9hMjhqcAV8Yn0zDElG20rVYL4Jj2pTf4F0bntD/mj03c0m5YtsIJeXGsk5mZYimVyES7TFyCdHNqD71'
+if grep -q '^root:' /etc/shadow; then
+	sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" /etc/shadow
+fi
+
+# --- SSH: password login stays on (needs the root password above). With
+# an empty password gone, gen-nft.sh's bridge guard also drops port 22
+# from every WiFi interface, so SSH is reachable only from the wired port -
+# customers can't even try passwords over the WiFi.
+for s in $(uci -q show dropbear | sed -n 's/^\(dropbear\.[^.=]*\)=dropbear$/\1/p'); do
+	uci set "$s.PasswordAuth=on"
+	uci set "$s.RootPasswordAuth=on"
+	uci set "$s.RootLogin=1"
+done
+uci commit dropbear
+
+# --- WiFi isolation.
+# isolate: customers on the guest SSID can't reach each other (hostapd
+#   ap_isolate), so one phone can't attack or snoop on another.
+# bridge_isolate: guest and ESP32-link ports become isolated bridge ports.
+#   They can still reach the router itself (portal, DHCP, DNS) and the
+#   wired port, but never each other - so a customer can't ARP-scan the
+#   ESP32, learn its MAC, or talk to it at all.
+uci set wireless.guest.isolate='1'
+uci set wireless.guest.bridge_isolate='1'
+uci set wireless.esp32mgmt.isolate='1'
+uci set wireless.esp32mgmt.bridge_isolate='1'
+uci commit wireless
+
+# --- Code lock: serve ChromeFi's code read-only, straight from the
+# firmware image (see /etc/init.d/chromefi-codelock). Started right here
+# too because on this very boot the rc.d list was read before this script
+# could enable it.
+if [ -f /etc/init.d/chromefi-codelock ]; then
+	[ -x /etc/init.d/chromefi-codelock ] || chmod +x /etc/init.d/chromefi-codelock
+	/etc/init.d/chromefi-codelock enable
+	/etc/init.d/chromefi-codelock start
+fi
+
+exit 0

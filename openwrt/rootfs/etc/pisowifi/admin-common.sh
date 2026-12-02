@@ -23,12 +23,15 @@ cookie_value() {
 create_admin_session() {
 	token="$(random_token)"
 	echo "$token $(( $(now) + SESSION_TTL_SECS ))" > "$ADMIN_SESSION_FILE"
-	printf 'Set-Cookie: pwadmin=%s; Path=/; HttpOnly\r\n' "$token"
+	# SameSite=Strict: the browser never attaches this cookie to a request
+	# started by another site, so a malicious page can't drive admin
+	# endpoints (save settings, vouchers, firmware) with the owner's session.
+	printf 'Set-Cookie: pwadmin=%s; Path=/; HttpOnly; SameSite=Strict\r\n' "$token"
 }
 
 destroy_admin_session() {
 	rm -f "$ADMIN_SESSION_FILE"
-	printf 'Set-Cookie: pwadmin=deleted; Path=/; Max-Age=0; HttpOnly\r\n'
+	printf 'Set-Cookie: pwadmin=deleted; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\n'
 }
 
 # Exits the CGI script with a 401 JSON body if the caller isn't logged in.

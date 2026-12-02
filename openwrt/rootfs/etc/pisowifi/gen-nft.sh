@@ -11,6 +11,32 @@ WAN_IFACE="$(uci -q get pisowifi.settings.wan_ifname_override)"
 [ -z "$WAN_IFACE" ] && WAN_IFACE="$(ip route show default | awk '{print $5; exit}')"
 
 RULES_FILE="$STATE_DIR/pisowifi.nft"
+GUARD_FILE="$STATE_DIR/chromefi-guard.nft"
+
+# SSH guard: drop port 22 arriving on any WiFi interface, so SSH is only
+# reachable from the wired port and customers can't even try passwords
+# (root's password is set in uci-defaults/99-chromefi-security). Needs a
+# bridge-family table, since that's the only place the physical bridge
+# port (phy0-ap0 vs eth0) is visible - in the inet tables everything just
+# looks like br-lan. Needs kmod-nft-bridge (image/build-image.sh PACKAGES).
+# Loaded on its own, never in the same file as the captive-portal table
+# below: if it can't load (module missing), SSH still needs the root
+# password and the portal keeps working.
+cat > "$GUARD_FILE" <<'GUARD'
+table bridge chromefi_guard {}
+delete table bridge chromefi_guard
+table bridge chromefi_guard {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname "phy*" meta l4proto tcp th dport 22 counter drop
+		iifname "wlan*" meta l4proto tcp th dport 22 counter drop
+	}
+}
+GUARD
+if ! nft -f "$GUARD_FILE" 2>/dev/null; then
+	nft delete table bridge chromefi_guard 2>/dev/null
+	logger -t chromefi "SSH WiFi guard not loaded (kmod-nft-bridge missing?) - SSH reachable from WiFi, still password-protected"
+fi
 
 cat > "$RULES_FILE" <<EOF
 table inet pisowifi {}

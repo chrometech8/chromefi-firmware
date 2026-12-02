@@ -295,18 +295,26 @@ class App(ctk.CTk):
         body = make_card(parent, "Device Configuration",
                           help_text="Sent to the device over serial right after flashing, so the same "
                                     "firmware image works for every unit.")
-        # "auto" = the ESP32 talks to its own DHCP gateway, which is always
-        # the router - so it keeps working when the router moves its LAN off
-        # 10.0.0.1 to dodge an upstream network that also uses 10.0.0.x
-        # (see openwrt/rootfs/etc/pisowifi/lan-guard.sh). Only type a
-        # literal IP to aim a unit at something other than its gateway.
-        self.router_host_var = ctk.StringVar(value="auto")
+        # 10.0.0.1 works with EVERY ESP32 firmware version, even where the
+        # router has moved its LAN off 10.0.0.x to dodge a clashing upstream
+        # (openwrt/rootfs/etc/pisowifi/lan-guard.sh):
+        #  - v2.1.7+ firmware treats "10.0.0.1" (or "auto") as "use my DHCP
+        #    gateway", which is always the router;
+        #  - older firmware (v2.1.0 bundled here, v2.1.6) sends to 10.0.0.1
+        #    literally, and the router redirects that address to itself.
+        # Don't default to "auto": older firmware would try to reach a host
+        # literally named "auto" and never pair.
+        self.router_host_var = ctk.StringVar(value="10.0.0.1")
         self.router_port_var = ctk.StringVar(value="80")
         self.secret_var = ctk.StringVar()
 
-        self._labeled_entry(body, "Router IP (auto = the ESP32's WiFi gateway)", self.router_host_var)
+        self._labeled_entry(body, "Router IP", self.router_host_var)
         self._labeled_entry(body, "Router API Port", self.router_port_var)
-        self._labeled_entry(body, "Shared Secret (blank = auto-derive from this device's MAC)", self.secret_var)
+        self._labeled_entry(body, "Shared Secret (blank = generate a random one)", self.secret_var)
+        # The secret the last provisioning run generated, so flashing the NEXT
+        # unit doesn't silently reuse it (the field still shows it for
+        # copying) - every unit should get its own.
+        self._last_generated_secret = None
 
         self.provision_var = ctk.BooleanVar(value=True)
         ctk.CTkCheckBox(body, text="Provision device after flashing", variable=self.provision_var,
@@ -437,6 +445,7 @@ class App(ctk.CTk):
                     self.copy_mac_button.configure(state="normal")
                 elif isinstance(item, _SecretFound):
                     self.secret_var.set(item.secret)
+                    self._last_generated_secret = item.secret
                 elif isinstance(item, _FirmwareRefreshed):
                     self._on_firmware_refreshed(item.fetched, item.error)
                 else:
@@ -533,7 +542,9 @@ class App(ctk.CTk):
         cfg = dict(
             router_host=self.router_host_var.get(),
             router_port=self.router_port_var.get(),
-            shared_secret=self.secret_var.get(),
+            # Blank again if it's just the secret generated for the previous
+            # unit, so this one gets a fresh random secret of its own.
+            shared_secret="" if self.secret_var.get() == self._last_generated_secret else self.secret_var.get(),
             coin_pin=self.coin_pin_var.get(),
             relay_pin=self.relay_pin_var.get(),
         )
@@ -595,9 +606,9 @@ class App(ctk.CTk):
         except Exception:
             return
         saved_host = data.get("router_host", self.router_host_var.get())
-        # Older builds saved the then-fixed "10.0.0.1" here - upgrade that to
-        # "auto" rather than keep pinning new units to it.
-        self.router_host_var.set("auto" if saved_host == "10.0.0.1" else saved_host)
+        # A short-lived build saved "auto" here; older firmware can't use it
+        # (see the router_host_var comment), so fall back to 10.0.0.1.
+        self.router_host_var.set("10.0.0.1" if saved_host == "auto" else saved_host)
         self.router_port_var.set(data.get("router_port", self.router_port_var.get()))
         self.coin_pin_var.set(data.get("coin_pin", self.coin_pin_var.get()))
         self.relay_pin_var.set(data.get("relay_pin", self.relay_pin_var.get()))

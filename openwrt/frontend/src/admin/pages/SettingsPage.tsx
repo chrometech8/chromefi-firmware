@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Card, CopyButton, Text, TextField } from '@ds'
+import { Alert, Button, Card, CopyButton, Text, TextField } from '@ds'
 import { applyAdminTheme, THEMES, type ThemeId } from '../../themes.ts'
 import { ApiError } from '../../api.ts'
 import { getSettings, removePortalBg, saveSettings, uploadPortalBg } from '../api.ts'
@@ -43,6 +43,7 @@ export function SettingsPage() {
   const [minutesPerPeso, setMinutesPerPeso] = useState('')
   const [portalTitle, setPortalTitle] = useState('')
   const [sharedSecret, setSharedSecret] = useState('')
+  const [secretWeak, setSecretWeak] = useState(false)
   const [guestSsid, setGuestSsid] = useState('')
   const [theme, setTheme] = useState<ThemeId>('cyan')
   const [themeBusy, setThemeBusy] = useState(false)
@@ -59,6 +60,7 @@ export function SettingsPage() {
       setMinutesPerPeso(String(s.minutes_per_peso))
       setPortalTitle(s.portal_title)
       setSharedSecret(s.shared_secret)
+      setSecretWeak(!!s.secret_weak)
       setGuestSsid(s.guest_ssid)
       setTheme((s.theme as ThemeId) || 'cyan')
       setPortalBg(!!s.portal_bg)
@@ -148,11 +150,18 @@ export function SettingsPage() {
                 label="Shared secret (ESP32 <-> router)"
                 value={sharedSecret}
                 onChange={setSharedSecret}
-                hint="Also pairs the ESP32: paste the value the ChromeFi Flasher showed after provisioning (usually the device's MAC with colons removed) - no need to enter the MAC separately on the Coinslot page."
+                hint="Pairs the ESP32 with this router: paste the random secret the ChromeFi Flasher showed after provisioning."
               />
             </div>
             <CopyButton getValue={() => sharedSecret} label="Copy shared secret" />
           </div>
+          {secretWeak && (
+            <Alert tone="warning">
+              This shared secret is weak (it's the ESP32's MAC address, or too short), so someone on your WiFi could
+              fake coin payments. Reflash the ESP32 with the latest ChromeFi Flasher and paste the new random secret
+              here.
+            </Alert>
+          )}
         </div>
       </Card>
 
