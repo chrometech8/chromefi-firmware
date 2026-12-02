@@ -3,6 +3,7 @@ import queue
 import sys
 import threading
 from pathlib import Path
+from tkinter import messagebox
 
 import customtkinter as ctk
 import requests
@@ -10,6 +11,7 @@ import requests
 import flashing
 import provisioning
 import remote_firmware
+import self_update
 import theme
 
 def app_dir() -> Path:
@@ -70,6 +72,27 @@ class _FirmwareRefreshed:
         self.error = error
 
 
+class _FlasherUpdateChecked:
+    """Result of looking for a newer Flasher build after sign-in: `update` is
+    find_newer_flasher()'s dict (or None when up to date), `error` a message
+    if the check itself failed."""
+
+    def __init__(self, update: dict | None, error: str | None = None):
+        self.update = update
+        self.error = error
+
+
+class _UpdateProgress:
+    def __init__(self, fraction: float):
+        self.fraction = fraction
+
+
+class _UpdateStaged:
+    def __init__(self, staged_dir: Path | None, error: str | None):
+        self.staged_dir = staged_dir
+        self.error = error
+
+
 class _LoginDialog(ctk.CTkToplevel):
     """Blocking modal: caller does `self.wait_window(dialog)` then reads
     `dialog.result` (None if cancelled, else an (email, password) tuple).
@@ -87,7 +110,7 @@ class _LoginDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
 
-        ctk.CTkLabel(self, text="Sign in to check for firmware updates", font=ctk.CTkFont(theme.FONT_FAMILY, 13, "bold"),
+        ctk.CTkLabel(self, text="Sign in to check for updates", font=ctk.CTkFont(theme.FONT_FAMILY, 13, "bold"),
                      text_color=theme.TEXT).pack(anchor="w", padx=20, pady=(20, 12))
 
         self.email_var = ctk.StringVar()
@@ -192,10 +215,19 @@ class App(ctk.CTk):
         self.is_busy = False
         self.api_session = requests.Session()
         self.checking_updates = False
+        # Set once a signed-in check finds a newer Flasher build:
+        # {"version", "url", "notes"} (see self_update.find_newer_flasher).
+        self.flasher_update = None
+        self.updating_flasher = False
 
         self._build_header()
         self._build_body()
         self._load_last_config()
+
+        failed = self_update.take_failed_update_message(app_dir())
+        if failed:
+            self.log(f"WARNING: {failed} Still running {APP_VERSION}. Move the ChromeFi Flasher "
+                     "folder somewhere you can write to (e.g. Desktop or Documents) and try again.")
 
         self.after(120, self._drain_log_queue)
         self._scan_ports()
@@ -224,10 +256,18 @@ class App(ctk.CTk):
         ctk.CTkLabel(titles, text="ChromeFi Provisioning Tool", font=ctk.CTkFont(theme.FONT_FAMILY, 12),
                      text_color=theme.TEXT_MUTED).pack(anchor="w")
 
-        badge = ctk.CTkLabel(header, text=APP_VERSION, font=ctk.CTkFont(theme.FONT_FAMILY, 11, "bold"),
+        right = ctk.CTkFrame(header, fg_color="transparent")
+        right.pack(side="right", padx=20)
+        badge = ctk.CTkLabel(right, text=APP_VERSION, font=ctk.CTkFont(theme.FONT_FAMILY, 11, "bold"),
                               text_color=theme.ACCENT, fg_color=theme.ACCENT_SOFT, corner_radius=10,
                               padx=10, pady=4)
-        badge.pack(side="right", padx=20)
+        badge.pack(side="right")
+        # Hidden until a signed-in "Check for updates" finds a newer Flasher
+        # build; then it sits right beside the version badge.
+        self.update_app_button = ctk.CTkButton(
+            right, text="", height=28, fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+            font=ctk.CTkFont(theme.FONT_FAMILY, 12, "bold"), command=self._on_update_app_clicked,
+        )
 
     def _build_body(self):
         body = ctk.CTkFrame(self, fg_color=theme.BG)
@@ -448,6 +488,12 @@ class App(ctk.CTk):
                     self._last_generated_secret = item.secret
                 elif isinstance(item, _FirmwareRefreshed):
                     self._on_firmware_refreshed(item.fetched, item.error)
+                elif isinstance(item, _FlasherUpdateChecked):
+                    self._on_flasher_update_checked(item.update, item.error)
+                elif isinstance(item, _UpdateProgress):
+                    self.update_app_button.configure(text=f"Downloading... {round(item.fraction * 100)}%")
+                elif isinstance(item, _UpdateStaged):
+                    self._on_update_staged(item.staged_dir, item.error)
                 else:
                     self.log_box.configure(state="normal")
                     self.log_box.insert("end", str(item) + "\n")
@@ -490,7 +536,7 @@ class App(ctk.CTk):
 
         self.checking_updates = True
         self.check_updates_button.configure(state="disabled", text="Checking...")
-        self.log(f"Signing in as {email} to check for firmware updates...")
+        self.log(f"Signing in as {email} to check for updates...")
         thread = threading.Thread(target=self._check_updates_worker, args=(email, password), daemon=True)
         thread.start()
 
@@ -501,8 +547,95 @@ class App(ctk.CTk):
             self.log_queue.put(_FirmwareRefreshed(fetched, None))
         except remote_firmware.LoginError as exc:
             self.log_queue.put(_FirmwareRefreshed(0, str(exc)))
+            return
         except requests.RequestException as exc:
             self.log_queue.put(_FirmwareRefreshed(0, f"Could not fetch firmware list ({exc})."))
+            return
+
+        # Same signed-in session: is there a newer build of this app too?
+        # Checked separately so a problem here never hides the firmware result.
+        try:
+            update = self_update.find_newer_flasher(self.api_session, APP_VERSION)
+            self.log_queue.put(_FlasherUpdateChecked(update))
+        except (requests.RequestException, ValueError) as exc:
+            self.log_queue.put(_FlasherUpdateChecked(None, f"Could not check for a newer Flasher ({exc})."))
+
+    def _on_flasher_update_checked(self, update, error):
+        if error:
+            self.log(f"WARNING: {error}")
+            return
+        if update is None:
+            self.log(f"ChromeFi Flasher {APP_VERSION} is the latest version.")
+            return
+        self.flasher_update = update
+        label = f"Update to v{update['version']}"
+        self.log(f"A new ChromeFi Flasher is available: v{update['version']} (you have {APP_VERSION}). "
+                 f'Click "{label}" at the top right to install it.')
+        self.update_app_button.configure(text=f"\u2b06 {label}", state="normal")
+        self.update_app_button.pack(side="right", padx=(0, 10))
+
+    def _on_update_app_clicked(self):
+        update = self.flasher_update
+        if update is None or self.updating_flasher:
+            return
+        if self.is_busy:
+            messagebox.showinfo("ChromeFi Flasher", "Wait for the current flash to finish, then update.")
+            return
+        if not self_update.is_packaged():
+            self.log("Self-update only works in the packaged Flasher app, not when running from source.")
+            return
+        if not self_update.app_folder_is_writable(app_dir()):
+            messagebox.showerror(
+                "ChromeFi Flasher",
+                f"Can't update: this folder isn't writable.\n\n{app_dir()}\n\nMove the ChromeFi Flasher "
+                "folder somewhere you can write to (e.g. Desktop or Documents), or run it as administrator, "
+                "then try again.",
+            )
+            return
+        notes = (update.get("notes") or "").strip()
+        if len(notes) > 600:
+            notes = notes[:600].rstrip() + "\n..."
+        prompt = (f"Update ChromeFi Flasher from {APP_VERSION} to v{update['version']}?\n\n"
+                  "The Flasher will close, install the update, and reopen by itself. "
+                  "Your downloaded firmware and saved settings are kept.")
+        if notes:
+            prompt += f"\n\nWhat's new:\n{notes}"
+        if not messagebox.askyesno("Update ChromeFi Flasher", prompt):
+            return
+
+        self.updating_flasher = True
+        self.flash_button.configure(state="disabled")
+        self.check_updates_button.configure(state="disabled")
+        self.update_app_button.configure(state="disabled", text="Downloading... 0%")
+        self.log(f"Downloading ChromeFi Flasher v{update['version']}...")
+        threading.Thread(target=self._update_app_worker, args=(update["url"],), daemon=True).start()
+
+    def _update_app_worker(self, url):
+        try:
+            staged = self_update.download_and_stage(
+                self.api_session, url, progress_fn=lambda f: self.log_queue.put(_UpdateProgress(f)))
+            self.log_queue.put(_UpdateStaged(staged, None))
+        except (requests.RequestException, RuntimeError, OSError) as exc:
+            self.log_queue.put(_UpdateStaged(None, str(exc)))
+
+    def _on_update_staged(self, staged_dir, error):
+        if error:
+            self.updating_flasher = False
+            self.flash_button.configure(state="normal")
+            self.check_updates_button.configure(state="normal")
+            self.update_app_button.configure(state="normal",
+                                             text=f"\u2b06 Update to v{self.flasher_update['version']}")
+            self.log(f"ERROR: Flasher update failed: {error}")
+            return
+        self.update_app_button.configure(text="Installing...")
+        self.log("Update downloaded. Closing to install it - the Flasher will reopen by itself.")
+        try:
+            self_update.launch_updater_and_exit_soon(staged_dir, app_dir())
+        except OSError as exc:
+            self.updating_flasher = False
+            self.log(f"ERROR: could not start the updater: {exc}")
+            return
+        self.after(600, self.destroy)
 
     def _on_firmware_refreshed(self, fetched, error):
         self.checking_updates = False
