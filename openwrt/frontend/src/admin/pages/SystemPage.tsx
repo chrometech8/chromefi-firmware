@@ -1,15 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Text, TextField } from '@ds'
 import { ApiError } from '../../api.ts'
 import {
   activateLicense,
   applyFirmwareUpdate,
+  applyManualFirmware,
   checkFirmwareUpdate,
+  discardManualFirmware,
   getLicenseStatus,
   getSystemHealth,
   reboot,
   saveSettings,
   shutdown,
+  uploadFirmware,
   type FirmwareUpdateCheck,
   type LicenseStatus,
   type SystemHealth,
@@ -26,6 +29,10 @@ function formatTrialRemaining(totalSeconds: number): string {
   if (days > 0) return `${days} day${days === 1 ? '' : 's'} ${hours} hour${hours === 1 ? '' : 's'} left`
   if (hours > 0) return `${hours} hour${hours === 1 ? '' : 's'} ${minutes} minute${minutes === 1 ? '' : 's'} left`
   return `${minutes} minute${minutes === 1 ? '' : 's'} left`
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1)} MB`
 }
 
 export function SystemPage() {
@@ -51,6 +58,14 @@ export function SystemPage() {
   const [checkingFirmware, setCheckingFirmware] = useState(false)
   const [updatingFirmware, setUpdatingFirmware] = useState(false)
   const [firmwareMessage, setFirmwareMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
+
+  // Manual update: the owner picks a .bin, the router stages + validates it
+  // (upload-firmware), and only an explicit second confirm flashes it.
+  const manualFileInputRef = useRef<HTMLInputElement>(null)
+  const [stagedFirmware, setStagedFirmware] = useState<{ name: string; size: number; sha256: string } | null>(null)
+  const [manualBusy, setManualBusy] = useState<'upload' | 'apply' | 'discard' | null>(null)
+  const [manualInstalling, setManualInstalling] = useState(false)
+  const [manualMessage, setManualMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
 
   function refreshLicense() {
     return getLicenseStatus()
@@ -171,6 +186,61 @@ export function SystemPage() {
     }
   }
 
+  async function handleManualFile(file: File) {
+    setManualMessage(undefined)
+    setStagedFirmware(null)
+    if (!file.name.toLowerCase().endsWith('.bin')) {
+      setManualMessage({ text: 'Pick the ChromeFi sysupgrade .bin file.', isError: true })
+      return
+    }
+    setManualBusy('upload')
+    try {
+      const result = await uploadFirmware(file)
+      setStagedFirmware({ name: file.name, size: result.size, sha256: result.sha256 })
+      setManualMessage({ text: 'File checked - compatible with this router. Review it below, then install.', isError: false })
+    } catch (err) {
+      setManualMessage({ text: err instanceof ApiError ? err.message : 'Upload failed', isError: true })
+    } finally {
+      setManualBusy(null)
+    }
+  }
+
+  async function handleApplyManualFirmware() {
+    if (!stagedFirmware) return
+    if (
+      !window.confirm(
+        `Install ${stagedFirmware.name} now? The router will be unreachable for 1-2 minutes while it flashes and reboots. Your settings (WiFi, rates, license, etc.) are kept. Do not unplug power during this time.`,
+      )
+    )
+      return
+    setManualBusy('apply')
+    setManualMessage(undefined)
+    try {
+      const result = await applyManualFirmware()
+      setManualInstalling(true)
+      setManualMessage({
+        text: `${result.message}. This page will stop responding shortly -- reload it in a couple of minutes.`,
+        isError: false,
+      })
+    } catch (err) {
+      setManualMessage({ text: err instanceof ApiError ? err.message : 'Failed to start the update', isError: true })
+    } finally {
+      setManualBusy(null)
+    }
+  }
+
+  async function handleDiscardManualFirmware() {
+    setManualBusy('discard')
+    try {
+      await discardManualFirmware()
+    } catch {
+      // Nothing useful to show - it lives in RAM and is gone on reboot anyway.
+    }
+    setStagedFirmware(null)
+    setManualMessage(undefined)
+    setManualBusy(null)
+  }
+
   async function handleShutdown() {
     if (
       !window.confirm(
@@ -225,7 +295,7 @@ export function SystemPage() {
               Check for Updates
             </Button>
             {firmware?.updateAvailable && (
-              <Button onPress={handleApplyFirmwareUpdate} loading={updatingFirmware}>
+              <Button onPress={handleApplyFirmwareUpdate} loading={updatingFirmware} disabled={manualInstalling}>
                 Update to v{firmware.latestVersion}
               </Button>
             )}
@@ -234,6 +304,79 @@ export function SystemPage() {
                 {firmwareMessage.text}
               </span>
             )}
+          </div>
+
+          <div className="mt-2 flex flex-col gap-3 border-t border-border pt-4">
+            <Text variant="title">Manual Update</Text>
+            <Text variant="caption" muted>
+              No internet on the router, or were you given a firmware file? Upload the ChromeFi sysupgrade .bin (from
+              your ChromeFi Manager Downloads page). The router checks it first and only installs it after you confirm.
+              Settings are kept, same as the online update.
+            </Text>
+
+            <input
+              ref={manualFileInputRef}
+              type="file"
+              accept=".bin,application/octet-stream"
+              disabled={manualBusy !== null || manualInstalling}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) handleManualFile(file)
+              }}
+              className="hidden"
+            />
+
+            {stagedFirmware && (
+              <div className="flex flex-col gap-1 text-sm text-text">
+                <span>
+                  File: <span className="font-mono">{stagedFirmware.name}</span> ({formatMb(stagedFirmware.size)})
+                </span>
+                <span className="break-all">
+                  SHA-256: <span className="font-mono">{stagedFirmware.sha256}</span>
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="secondary"
+                onPress={() => manualFileInputRef.current?.click()}
+                loading={manualBusy === 'upload'}
+                disabled={manualBusy !== null || manualInstalling || updatingFirmware}
+              >
+                {stagedFirmware ? 'Choose Another File' : 'Upload Firmware File'}
+              </Button>
+              {stagedFirmware && (
+                <Button
+                  onPress={handleApplyManualFirmware}
+                  loading={manualBusy === 'apply'}
+                  disabled={manualBusy !== null || manualInstalling || updatingFirmware}
+                >
+                  Install Firmware
+                </Button>
+              )}
+              {stagedFirmware && !manualInstalling && (
+                <Button
+                  variant="secondary"
+                  onPress={handleDiscardManualFirmware}
+                  loading={manualBusy === 'discard'}
+                  disabled={manualBusy !== null}
+                >
+                  Discard
+                </Button>
+              )}
+              {manualBusy === 'upload' && (
+                <Text variant="caption" muted>
+                  Uploading and checking - this can take up to a minute...
+                </Text>
+              )}
+              {manualMessage && (
+                <span className={['text-sm', manualMessage.isError ? 'text-danger' : 'text-success'].join(' ')}>
+                  {manualMessage.text}
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </Card>

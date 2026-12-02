@@ -1,0 +1,71 @@
+#!/bin/sh
+# Admin: step 1 of a MANUAL firmware update (System page -> "Manual
+# Update"). For vendo owners without internet on the router, or who were
+# handed a specific .bin: the body IS the sysupgrade image (raw bytes, same
+# as upload-portal-bg, since this image has no base64 decoder). It is
+# saved to RAM and validated with sysupgrade's own -T test, but NOT
+# flashed. Flashing only happens on an explicit, separate confirm via
+# apply-manual-firmware, so a wrong file or a mis-click never flashes.
+#
+# Deliberately not license-gated (same as apply-firmware-update): an
+# expired unit must still be able to take a fixed firmware.
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+MANUAL_IMAGE="/tmp/chromefi-manual.bin"
+# Comfortably above any real sysupgrade image for this hardware.
+MAX_IMAGE_BYTES=33554432
+# Same floor apply-firmware-update uses to reject truncated/HTML bodies.
+MIN_IMAGE_BYTES=1048576
+
+fail() {
+	rm -f "$MANUAL_IMAGE"
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+content_length="${CONTENT_LENGTH:-0}"
+case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
+# Read and throw away the request body before refusing it, so the browser
+# gets the error message instead of a reset connection mid-upload.
+drain_and_fail() {
+	head -c "$content_length" > /dev/null
+	fail "$1"
+}
+
+[ "$content_length" -le 0 ] && fail "no firmware file provided"
+[ "$content_length" -gt "$MAX_IMAGE_BYTES" ] && drain_and_fail "file too large to be a firmware image for this router"
+[ "$content_length" -lt "$MIN_IMAGE_BYTES" ] && drain_and_fail "file too small to be a firmware image - pick the sysupgrade .bin"
+
+# /tmp is RAM. Drop any older staged image (manual or from the online
+# updater) first, then make sure the new one still fits with a little room
+# to spare, rather than running the router out of memory. Keep the margin
+# small: the CF-EW71 has only ~14-16MB available with everything running,
+# and a ~6.5MB image plus a bigger margin got refused on a real unit.
+# sysupgrade stops services before flashing, which frees plenty more.
+rm -f "$MANUAL_IMAGE" /tmp/chromefi-update.bin
+avail_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)"
+case "$avail_kb" in ''|*[!0-9]*) avail_kb=0 ;; esac
+if [ "$avail_kb" -gt 0 ] && [ $(( content_length / 1024 + 2048 )) -gt "$avail_kb" ]; then
+	drain_and_fail "not enough free memory - reboot the router and try again"
+fi
+
+if ! head -c "$content_length" > "$MANUAL_IMAGE"; then
+	fail "upload failed"
+fi
+image_size="$(wc -c < "$MANUAL_IMAGE" 2>/dev/null | tr -d " ")"
+[ "$image_size" = "$content_length" ] || fail "upload was incomplete - try again"
+
+# Board/arch/integrity check without flashing. Keep its last line as the
+# reason (quotes/backslashes stripped so it stays valid JSON).
+if ! check_out="$(sysupgrade -T "$MANUAL_IMAGE" 2>&1)"; then
+	reason="$(printf '%s' "$check_out" | tail -n 1 | tr -d '"\\' | cut -c1-160)"
+	[ -z "$reason" ] && reason="image is not compatible with this router"
+	fail "not a valid firmware for this router: $reason"
+fi
+
+sha256="$(sha256sum "$MANUAL_IMAGE" | cut -d' ' -f1)"
+
+json_header
+printf '{"status":"ok","size":%s,"sha256":"%s"}\n' "$image_size" "$sha256"

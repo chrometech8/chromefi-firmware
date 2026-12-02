@@ -1,0 +1,47 @@
+#!/bin/sh
+# Admin: step 2 of a MANUAL firmware update - flashes the image that
+# upload-firmware already saved and validated, or discards it.
+#   POST {"action":"apply"}   -> sysupgrade (settings kept), device reboots
+#   POST {"action":"discard"} -> delete the staged image, free the RAM
+# Only ever flashes the fixed staged path - never a path or URL from the
+# request - and re-runs the -T check right before flashing.
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+MANUAL_IMAGE="/tmp/chromefi-manual.bin"
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+action="$(echo "$body" | sed -n 's/.*"action" *: *"\([a-z]*\)".*/\1/p')"
+
+json_header
+
+case "$action" in
+	discard)
+		rm -f "$MANUAL_IMAGE"
+		echo '{"status":"ok","message":"uploaded firmware discarded"}'
+		exit 0
+		;;
+	apply) ;;
+	*)
+		echo '{"status":"error","message":"unknown action"}'
+		exit 0
+		;;
+esac
+
+if [ ! -s "$MANUAL_IMAGE" ]; then
+	echo '{"status":"error","message":"no uploaded firmware - upload the .bin file again"}'
+	exit 0
+fi
+
+if ! sysupgrade -T "$MANUAL_IMAGE" >/dev/null 2>&1; then
+	rm -f "$MANUAL_IMAGE"
+	echo '{"status":"error","message":"image failed compatibility check - not applied"}'
+	exit 0
+fi
+
+echo '{"status":"ok","message":"installing firmware - device will reboot shortly"}'
+
+# Respond first (same pattern as apply-firmware-update / reboot) so the
+# browser gets this before the device goes down. No -n: settings and
+# /etc/pisowifi/data/ (via /etc/sysupgrade.conf) are kept.
+(sleep 2 && sysupgrade -v "$MANUAL_IMAGE") >/dev/null 2>&1 &

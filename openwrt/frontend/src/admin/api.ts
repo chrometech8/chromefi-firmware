@@ -6,6 +6,8 @@ export type Settings = {
   esp32_ip: string
   portal_title: string
   shared_secret: string
+  /** 1 if the saved secret is MAC-derived or too short (read-only, never sent back). */
+  secret_weak?: number
   coinslot_enabled: number
   esp32_coin_pin: number
   esp32_relay_pin: number
@@ -118,3 +120,13 @@ export type FirmwareUpdateCheck = {
 export const checkFirmwareUpdate = () => apiJson<FirmwareUpdateCheck>(apiGet('check-firmware-update'))
 export const applyFirmwareUpdate = () =>
   apiJson<{ message: string; version: string }>(apiPost('apply-firmware-update'))
+
+/** Manual update, step 1: stages + validates a .bin on the router (sysupgrade -T) without flashing it. */
+export const uploadFirmware = (image: File) =>
+  apiJson<{ size: number; sha256: string }>(
+    apiPostBlob('upload-firmware', new Blob([image], { type: 'application/octet-stream' })),
+  )
+/** Manual update, step 2: flash the staged image (settings kept), or throw it away. */
+export const applyManualFirmware = () =>
+  apiJson<{ message: string }>(apiPost('apply-manual-firmware', { action: 'apply' }))
+export const discardManualFirmware = () => apiJson<{}>(apiPost('apply-manual-firmware', { action: 'discard' }))
