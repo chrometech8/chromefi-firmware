@@ -44,6 +44,11 @@ FIRMWARE_UPDATE_CHECK_URL="$(uci -q get pisowifi.settings.firmware_update_check_
 # uhttpd serves the portal on :80 directly (see note above) - this is the
 # port unauthenticated clients' hijacked port-80 traffic gets redirected to.
 : "${PORTAL_PORT:=80}"
+# The address clients always reach the portal/admin at. Normally the real
+# LAN IP; when lan-guard.sh moves the LAN to dodge an upstream 10.0.0.x
+# network, gen-nft.sh keeps this address answering by redirecting it to the
+# router itself. Must match PRIMARY_LAN_IP in lan-guard.sh.
+PORTAL_ADDR='10.0.0.1'
 : "${COINSLOT_ENABLED:=1}"
 : "${ESP32_COIN_PIN:=15}"
 : "${ESP32_RELAY_PIN:=2}"

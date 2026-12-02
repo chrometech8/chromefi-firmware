@@ -69,6 +69,14 @@ done < "$RATES_FILE"
 cat >> "$RULES_FILE" <<EOF
 	chain prerouting {
 		type nat hook prerouting priority dstnat - 5; policy accept;
+		# $PORTAL_ADDR is the router's address as far as every client is
+		# concerned (landing page, admin, the ESP32), even when lan-guard.sh
+		# has moved the real LAN onto its fallback subnet to dodge an
+		# upstream that also uses 10.0.0.x. Anything a LAN client sends to it
+		# lands on the router itself, never on an upstream box at that same
+		# address. It comes first so paid clients (@allow, below) get it too.
+		# A no-op while the LAN really is $PORTAL_ADDR.
+		iifname "$LAN_IFACE" ip daddr $PORTAL_ADDR counter redirect
 		iifname "$LAN_IFACE" ether saddr @allow counter accept
 		iifname "$LAN_IFACE" tcp dport 80 counter redirect to :$PORTAL_PORT
 	}

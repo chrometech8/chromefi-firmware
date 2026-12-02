@@ -295,11 +295,16 @@ class App(ctk.CTk):
         body = make_card(parent, "Device Configuration",
                           help_text="Sent to the device over serial right after flashing, so the same "
                                     "firmware image works for every unit.")
-        self.router_host_var = ctk.StringVar(value="10.0.0.1")
+        # "auto" = the ESP32 talks to its own DHCP gateway, which is always
+        # the router - so it keeps working when the router moves its LAN off
+        # 10.0.0.1 to dodge an upstream network that also uses 10.0.0.x
+        # (see openwrt/rootfs/etc/pisowifi/lan-guard.sh). Only type a
+        # literal IP to aim a unit at something other than its gateway.
+        self.router_host_var = ctk.StringVar(value="auto")
         self.router_port_var = ctk.StringVar(value="80")
         self.secret_var = ctk.StringVar()
 
-        self._labeled_entry(body, "Router IP", self.router_host_var)
+        self._labeled_entry(body, "Router IP (auto = the ESP32's WiFi gateway)", self.router_host_var)
         self._labeled_entry(body, "Router API Port", self.router_port_var)
         self._labeled_entry(body, "Shared Secret (blank = auto-derive from this device's MAC)", self.secret_var)
 
@@ -589,7 +594,10 @@ class App(ctk.CTk):
             data = json.loads(LAST_CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             return
-        self.router_host_var.set(data.get("router_host", self.router_host_var.get()))
+        saved_host = data.get("router_host", self.router_host_var.get())
+        # Older builds saved the then-fixed "10.0.0.1" here - upgrade that to
+        # "auto" rather than keep pinning new units to it.
+        self.router_host_var.set("auto" if saved_host == "10.0.0.1" else saved_host)
         self.router_port_var.set(data.get("router_port", self.router_port_var.get()))
         self.coin_pin_var.set(data.get("coin_pin", self.coin_pin_var.get()))
         self.relay_pin_var.set(data.get("relay_pin", self.relay_pin_var.get()))

@@ -11,10 +11,15 @@
 #define WIFI_SSID        "ChromeFi-ESP32-Link"
 #define WIFI_PASSWORD    "xb7wRxgVV66DM4ZPymsr"
 
-// Must match pisowifi.settings.esp32_ip in /etc/config/pisowifi. Port 80
+// "auto" = talk to whatever gateway DHCP gave us on the link network above,
+// which is always the router itself. Don't hardcode the router's LAN IP
+// here: the router moves its LAN off 10.0.0.1 on its own when the upstream
+// network also uses 10.0.0.x (see /etc/pisowifi/lan-guard.sh), and a fixed
+// IP would then point at the wrong place. Only set a literal IP to aim a
+// unit somewhere other than its own gateway (e.g. a dev server). Port 80
 // is OpenWrt's stock uhttpd default - there is no separate API port any
 // more, everything (portal, admin, credit) is served from one instance.
-#define ROUTER_API_HOST  "10.0.0.1"
+#define ROUTER_API_HOST  "auto"
 #define ROUTER_API_PORT  80
 
 // Must match pisowifi.settings.shared_secret in /etc/config/pisowifi.

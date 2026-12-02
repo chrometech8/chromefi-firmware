@@ -4,6 +4,7 @@
 - `frontend/` is the captive portal and admin UI (Vite + React + TypeScript). `npm run dev` proxies `/cgi-bin` to the devserver; `npm run build` type-checks and builds.
 - `image/build-image.sh` builds the sysupgrade image with the OpenWrt Image Builder; `image/VERSION` is the image version.
 - `tools/` holds on-device install/provision scripts.
+- Clients always reach the portal/admin at `10.0.0.1` (`PORTAL_ADDR` in `config.sh`). If the WAN upstream also uses 10.0.0.x, `etc/pisowifi/lan-guard.sh` (run from `etc/hotplug.d/iface/30-chromefi-lan-guard`) moves the real LAN to `172.31.88.0/24`, and moves it back when the clash is gone. `gen-nft.sh` redirects `10.0.0.1` to the router itself, so that address keeps working either way. Don't hardcode the LAN IP anywhere else; the ESP32 talks to its DHCP gateway (`ROUTER_API_HOST "auto"`).
 
 ## Devserver
 

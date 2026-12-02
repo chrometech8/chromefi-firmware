@@ -56,6 +56,27 @@ void loadConfig() {
   prefs.end();
 }
 
+// The router's LAN IP before it could move (see config.h's ROUTER_API_HOST
+// comment). Units provisioned by older Flasher builds have exactly this
+// stored in NVS, which survives a firmware reflash (the Flasher doesn't
+// erase NVS), so it gets the same treatment as "auto". Otherwise those
+// units would stay pinned to 10.0.0.1 after the router relocates.
+#define LEGACY_ROUTER_HOST "10.0.0.1"
+
+bool hostIsAuto() {
+  return cfgHost.length() == 0 || cfgHost.equalsIgnoreCase("auto") || cfgHost == LEGACY_ROUTER_HOST;
+}
+
+// Where esp32-poll/credit requests go right now: our DHCP gateway (always
+// the router, since this unit only ever joins the router's own hidden
+// link network) unless a literal host was provisioned on purpose.
+String routerHost() {
+  if (!hostIsAuto()) return cfgHost;
+  IPAddress gw = WiFi.gatewayIP();
+  if (gw == IPAddress(0, 0, 0, 0)) return String(LEGACY_ROUTER_HOST);
+  return gw.toString();
+}
+
 bool isValidGpio(int pin) {
   return pin >= 0 && pin <= 39;
 }
@@ -195,6 +216,23 @@ void maintainWiFi() {
 uint32_t lastPollMs = 0;
 const uint32_t POLL_INTERVAL_MS = 2000;
 
+// Consecutive polls that never got an HTTP response at all (connect
+// failure/timeout, not a "bad secret" reply, which is still a 200). Hitting
+// the limit means we're associated but can't reach the router, usually
+// because it moved its LAN to another subnet and our lease is from the old
+// one. Dropping WiFi makes maintainWiFi() rejoin and take a fresh lease
+// (and so a fresh gateway) instead of retrying a dead address forever.
+uint8_t pollFailures = 0;
+const uint8_t MAX_POLL_FAILURES = 5;
+
+void notePollTransportFailure() {
+  if (++pollFailures < MAX_POLL_FAILURES) return;
+  pollFailures = 0;
+  Serial.println("esp32-poll: router unreachable - reconnecting WiFi for a fresh DHCP lease");
+  WiFi.disconnect();
+  lastWifiAttemptMs = 0; // let maintainWiFi() retry right away
+}
+
 // The one channel the router has to talk back to this device (it never
 // accepts inbound connections): coin/relay pin assignments from the
 // Coinslot admin page (rare - restarts to apply if they actually
@@ -207,9 +245,16 @@ void pollEsp32State() {
   lastPollMs = now;
 
   HTTPClient http;
-  String url = String("http://") + cfgHost + ":" + cfgPort + "/cgi-bin/esp32-poll?secret=" + cfgSecret;
+  String url = String("http://") + routerHost() + ":" + cfgPort + "/cgi-bin/esp32-poll?secret=" + cfgSecret;
   http.begin(url);
+  http.setConnectTimeout(3000);
   int code = http.GET();
+  if (code <= 0) {
+    http.end();
+    notePollTransportFailure();
+    return;
+  }
+  pollFailures = 0;
   if (code != 200) {
     http.end();
     return;
@@ -239,7 +284,7 @@ bool sendCredit(uint32_t pesos) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
-  String url = String("http://") + cfgHost + ":" + cfgPort +
+  String url = String("http://") + routerHost() + ":" + cfgPort +
                 "/cgi-bin/credit?amount=" + pesos + "&secret=" + cfgSecret;
 
   http.begin(url);

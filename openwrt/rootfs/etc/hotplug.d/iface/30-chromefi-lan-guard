@@ -1,0 +1,15 @@
+# Sourced by hotplug-call on every netifd interface event. Whenever an
+# upstream (non-LAN) interface comes up or changes address, re-check that
+# ChromeFi's LAN doesn't share its subnet - see /etc/pisowifi/lan-guard.sh.
+# Backgrounded so a network reload inside it never blocks hotplug itself.
+
+case "$ACTION" in
+	ifup|ifupdate) ;;
+	*) return 0 ;;
+esac
+
+case "$INTERFACE" in
+	lan|loopback) return 0 ;;
+esac
+
+/bin/sh /etc/pisowifi/lan-guard.sh >/dev/null 2>&1 &
