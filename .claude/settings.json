@@ -1,0 +1,10 @@
+{
+  "model": "opus",
+  "permissions": {
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git reset --hard*)",
+      "Bash(gh workflow run*)"
+    ]
+  }
+}

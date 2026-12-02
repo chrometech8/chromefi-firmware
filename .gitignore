@@ -27,3 +27,7 @@ flasher/build/
 .idea/
 __pycache__/
 *.pyc
+
+# Claude Code: personal settings and workflow notes stay local
+.claude/settings.local.json
+.claude/docs/ticket-workflow.md
