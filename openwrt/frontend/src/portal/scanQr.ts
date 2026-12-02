@@ -42,6 +42,25 @@ export async function decodeQrPhoto(file: Blob): Promise<string | null> {
 }
 
 /**
+ * True inside the phone's Wi-Fi sign-in window (Android "Sign in to
+ * network", iOS Captive Network Assistant) or a similar embedded web view.
+ * Those can't open the camera or a file picker at all; on iOS, leaving the
+ * sign-in sheet for the camera even drops the Wi-Fi. There the portal asks
+ * the customer to scan with the phone's Camera app instead: the voucher QR
+ * is a link back to this page that redeems itself (?voucher=).
+ *
+ * Android web views mark their user agent with "; wv)". iOS ones leave
+ * out the "Safari/" token every real iOS browser (Safari, Chrome, Firefox,
+ * Edge) sends.
+ */
+export function inSignInWindow(): boolean {
+  const ua = navigator.userAgent
+  if (/Android/i.test(ua)) return /;\s*wv\)/.test(ua)
+  if (/iPhone|iPad|iPod/i.test(ua)) return !/Safari\//.test(ua)
+  return false
+}
+
+/**
  * The voucher code in a scanned QR: the ?voucher= of a link made by the
  * admin Vouchers page, or a bare code such as "F9BE-D325". Null for any
  * other QR (a payment QR, a website), so it is never sent as a code.
