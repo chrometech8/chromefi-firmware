@@ -1,0 +1,17 @@
+# Sourced by hotplug-call on every netifd interface event. The first time
+# the WAN comes up after a boot, report to ChromeFi Manager right away
+# instead of waiting for heartbeat.sh's cron slot (every 2 minutes, plus a
+# per-router offset of up to 59 s). Without this, the Manager kept showing
+# a machine as down for up to ~3 minutes after a reboot or a firmware
+# update had already finished. Once per boot (the flag is in /tmp), and
+# backgrounded so hotplug never waits on the network.
+
+[ "$ACTION" = "ifup" ] || return 0
+[ "$INTERFACE" = "wan" ] || return 0
+
+mkdir -p /tmp/pisowifi
+[ -e /tmp/pisowifi/boot_heartbeat_sent ] && return 0
+: > /tmp/pisowifi/boot_heartbeat_sent
+
+# A few seconds for DNS (dnsmasq picks up the new upstream) to settle.
+( sleep 5; /bin/sh /etc/pisowifi/heartbeat.sh --now ) >/dev/null 2>&1 </dev/null &
