@@ -57,7 +57,7 @@ for d in /sys/class/net/*/phy80211; do
 done
 
 wan_up="false"
-ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up="true"
+wan_is_up && wan_up="true"
 
 # Stamped into the image at build time (openwrt/image/build-image.sh) from
 # its own VERSION file -- traceable back to exactly which chromefi-firmware

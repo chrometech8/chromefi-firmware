@@ -25,7 +25,7 @@ fw_update_download() {
 		FW_UPDATE_ERROR="update unavailable on this build"
 		return 1
 	fi
-	if ! ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true'; then
+	if ! wan_is_up; then
 		FW_UPDATE_ERROR="no internet connection"
 		return 1
 	fi

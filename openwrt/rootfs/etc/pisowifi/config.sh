@@ -266,6 +266,63 @@ fi
 # it unset and get the live clock.
 now() { if [ -n "$NOW_PINNED" ]; then echo "$NOW_PINNED"; else date +%s; fi; }
 
+# The internet connection, whatever the ISP setup: a cable to the modem
+# (DHCP, static, PPPoE - netifd "wan"), a WiFi uplink to the ISP's router
+# ("wwan"), USB phone tethering... The interface on the IPv4 default
+# route's device that holds an IPv4 address (a "wan6" on the same device
+# doesn't), or "wan" while there's no default route (line down).
+wan_iface() {
+	_wi_dev="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+	if [ -n "$_wi_dev" ]; then
+		for _wi_c in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.l3_device='$_wi_dev'].interface" 2>/dev/null); do
+			case "$_wi_c" in *[!A-Za-z0-9_-]*) continue ;; esac
+			if [ -n "$(ubus call "network.interface.$_wi_c" status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ]; then
+				echo "$_wi_c"
+				return
+			fi
+		done
+	fi
+	echo wan
+}
+
+# Sets the clock from the Date header of the ChromeFi Manager's web server,
+# for when NTP can't: some ISPs block it, and until the clock is right no
+# HTTPS works (certificates look not-yet-valid), so the license check and
+# the heartbeat fail. Matters after a hard reset or a long power-off, when
+# the clock starts out weeks or months behind.
+#
+# Only before NTP has set the clock this boot (hotplug.d/ntp marks it), and
+# only when it is more than 5 minutes off, so a normal boot (clock restored
+# to within minutes) is left to NTP. The certificate can't be checked with
+# a wrong clock, hence -k; nothing but the time is taken from the answer,
+# and NTP still takes over whenever it syncs. Paid session times move with
+# the clock, same as on an NTP step (hotplug.d/ntp/30-chromefi-sessions).
+clock_from_manager() {
+	[ -e "$STATE_DIR/ntp_synced" ] && return 0
+	command -v curl >/dev/null 2>&1 || return 0
+	_cm_host="${LICENSE_SERVER_URL#*://}"
+	_cm_host="${_cm_host%%/*}"
+	case "$_cm_host" in '' | *[!A-Za-z0-9.:-]*) return 0 ;; esac
+	_cm_date="$(curl -skI -m 10 "https://$_cm_host/" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -n 1)"
+	[ -n "$_cm_date" ] || return 0
+	_cm_ts="$(date -u -D '%a, %d %b %Y %H:%M:%S GMT' -d "$_cm_date" +%s 2>/dev/null)"
+	case "$_cm_ts" in '' | *[!0-9]*) return 0 ;; esac
+	# Not before 2026: a garbled answer must never wind the clock back.
+	[ "$_cm_ts" -ge 1767225600 ] || return 0
+	_cm_off=$(( _cm_ts - $(date +%s) ))
+	[ "$_cm_off" -gt 300 ] || [ "$_cm_off" -lt -300 ] || return 0
+	date -u -s "@$_cm_ts" >/dev/null 2>&1 || return 0
+	sessions_shift "$_cm_off"
+	logger -t chromefi "clock set from ChromeFi Manager (moved ${_cm_off}s): NTP has not synced yet"
+}
+
+# 0 while there is an internet connection: an IPv4 default route through
+# any interface (see wan_iface), or netifd's "wan" up.
+wan_is_up() {
+	ip -4 route show default 2>/dev/null | grep -q . && return 0
+	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true'
+}
+
 # Extends (or starts) the relay-active window - called when a customer
 # taps "Insert Coins" on the portal, and again on every accepted coin so
 # a multi-coin payment doesn't get cut off mid-way.
@@ -922,10 +979,14 @@ mac_for_ip() {
 	echo "$mac"
 }
 
+# The kernel device to count internet traffic on. A cable to the modem
+# (netifd "wan", DHCP/static/PPPoE alike) keeps its port, as always, so
+# traffic history stays on the same counters; any other uplink (a WiFi
+# uplink, USB tethering - see wan_iface) uses the default route's device.
 resolve_wan_iface() {
 	w="$_s_wan_ifname_override"
-	[ -z "$w" ] && w="$(uci -q get network.wan.device)"
-	[ -z "$w" ] && w="$(ip route show default | awk '{print $5; exit}')"
+	[ -z "$w" ] && [ "$(wan_iface)" = wan ] && w="$(uci -q get network.wan.device)"
+	[ -z "$w" ] && w="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
 	echo "$w"
 }
 

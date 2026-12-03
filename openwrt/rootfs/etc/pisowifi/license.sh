@@ -85,7 +85,7 @@ license_sync_trial_with_server() {
 
 	command -v curl >/dev/null 2>&1 || { echo "$candidate_started"; return; }
 	command -v jsonfilter >/dev/null 2>&1 || { echo "$candidate_started"; return; }
-	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || {
+	wan_is_up || {
 		echo "$candidate_started"
 		return
 	}
@@ -274,7 +274,7 @@ license_remote_check() {
 	command -v curl >/dev/null 2>&1 || return 0
 	command -v jsonfilter >/dev/null 2>&1 || return 0
 
-	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || return 0
+	wan_is_up || return 0
 
 	device_mac="$(get_device_mac)"
 	post_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\"}"

@@ -1,17 +1,32 @@
 # Sourced by hotplug-call on every netifd interface event. The first time
-# the WAN comes up after a boot, report to ChromeFi Manager right away
-# instead of waiting for heartbeat.sh's cron slot (every 2 minutes, plus a
-# per-router offset of up to 59 s). Without this, the Manager kept showing
-# a machine as down for up to ~3 minutes after a reboot or a firmware
-# update had already finished. Once per boot (the flag is in /tmp), and
-# backgrounded so hotplug never waits on the network.
+# an upstream connection comes up after a boot, report to ChromeFi Manager
+# right away instead of waiting for heartbeat.sh's cron slot (every 2
+# minutes, plus a per-router offset of up to 59 s). Without this, the
+# Manager kept showing a machine as down for up to ~3 minutes after a
+# reboot or a firmware update had already finished.
+#
+# Any upstream, whatever the ISP setup: "wan" (DHCP, static, PPPoE), a WiFi
+# uplink ("wwan"), USB tethering... The first try can be too early - a
+# PPPoE or modem link still settling, DNS not ready, or the clock not yet
+# set after a reset (HTTPS needs it) - so it retries for a few minutes
+# until the manager answers; cron carries on either way. Once per boot (the
+# flag is in /tmp), and backgrounded so hotplug never waits on it.
 
-[ "$ACTION" = "ifup" ] || return 0
-[ "$INTERFACE" = "wan" ] || return 0
+case "$ACTION" in
+	ifup|ifupdate) ;;
+	*) return 0 ;;
+esac
+case "$INTERFACE" in
+	lan|loopback) return 0 ;;
+esac
 
 mkdir -p /tmp/pisowifi
 [ -e /tmp/pisowifi/boot_heartbeat_sent ] && return 0
 : > /tmp/pisowifi/boot_heartbeat_sent
 
-# A few seconds for DNS (dnsmasq picks up the new upstream) to settle.
-( sleep 5; /bin/sh /etc/pisowifi/heartbeat.sh --now ) >/dev/null 2>&1 </dev/null &
+(
+	for wait in 5 15 30 60 120; do
+		sleep "$wait"
+		/bin/sh /etc/pisowifi/heartbeat.sh --now && exit 0
+	done
+) >/dev/null 2>&1 </dev/null &

@@ -1,0 +1,11 @@
+# NTP has set the clock this boot: remember it (in /tmp, so per boot), so
+# clock_from_manager (config.sh) leaves the clock to NTP from now on.
+# busybox ntpd reports "step"/"periodic" once it has a usable server, and
+# "stratum" with stratum 16 meaning none.
+case "$ACTION" in
+	step|periodic) ;;
+	stratum) [ "${stratum:-16}" -lt 16 ] 2>/dev/null || exit 0 ;;
+	*) exit 0 ;;
+esac
+mkdir -p /tmp/pisowifi
+: > /tmp/pisowifi/ntp_synced

@@ -63,7 +63,7 @@ if [ "$COINSLOT_ENABLED" = "1" ]; then
 fi
 
 internet_online=0
-ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && internet_online=1
+wan_is_up && internet_online=1
 
 coin_count=0
 coin_pesos=0

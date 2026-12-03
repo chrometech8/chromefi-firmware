@@ -256,7 +256,7 @@ flash_used_pct="$({ df /overlay 2>/dev/null || df / 2>/dev/null; } | awk 'NR == 
 read -r cpu_load _ < /proc/loadavg
 
 wan_up=false
-ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up=true
+wan_is_up && wan_up=true
 portal_up=false
 # Table names only: listing the table itself dumps every rule and set (~2x slower).
 case "$(nft list tables 2>/dev/null)" in *"inet pisowifi"*) portal_up=true ;; esac

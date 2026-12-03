@@ -12,7 +12,10 @@
 # "update", never where from.
 #
 #   heartbeat.sh          cron: waits a per-router offset first
-#   heartbeat.sh --now    send right away (testing)
+#   heartbeat.sh --now    send right away (testing, and the boot hook)
+#
+# Exits non-zero when it couldn't reach the manager (no connection, or no
+# answer), so the boot hook knows to try again.
 
 . /etc/pisowifi/cgi-common.sh
 . /etc/pisowifi/device-status.sh
@@ -24,6 +27,11 @@ NOW_PINNED=""
 # Kept in DATA_DIR, which survives a firmware update (sysupgrade.conf).
 HEARTBEAT_ERROR_FILE="$DATA_DIR/heartbeat_update_error"
 HEARTBEAT_FLASHED_FILE="$DATA_DIR/heartbeat_update_flashed"
+
+# A clock months off (after a reset, on an ISP that blocks NTP) breaks
+# every HTTPS call - this one, and trial/license checks for routers not
+# activated yet - so fix it first, whatever comes next.
+wan_is_up && clock_from_manager
 
 cfg_read license_key license_key
 [ -z "$license_key" ] && exit 0
@@ -43,7 +51,7 @@ fi
 exec 9>"$STATE_DIR/heartbeat.lock"
 flock -n 9 || exit 0
 
-ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || exit 0
+wan_is_up || exit 1
 
 # heartbeat_post: sends the heartbeat; prints the firmware version the
 # manager wants this router on now, or nothing. Fails on no answer.
@@ -59,7 +67,7 @@ heartbeat_post() {
 	printf '%s' "$_hb_resp" | jsonfilter -e '@.update.version' 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
 }
 
-target="$(heartbeat_post)" || exit 0
+target="$(heartbeat_post)" || exit 1
 [ -z "$target" ] && exit 0
 
 current="$(get_firmware_version)"

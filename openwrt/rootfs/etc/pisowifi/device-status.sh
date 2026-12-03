@@ -80,7 +80,7 @@ device_status_json() {
 	case "$_ds_pool" in '' | *[!0-9]*) _ds_pool=0 ;; esac
 
 	u=0 p="" ip="" ut=0 dev=""
-	_ds_wan="$(ubus call network.interface.wan status 2>/dev/null)"
+	_ds_wan="$(ubus call "network.interface.$(wan_iface)" status 2>/dev/null)"
 	[ -n "$_ds_wan" ] && eval "$(jsonfilter -s "$_ds_wan" \
 		-e 'u=@.up' -e 'p=@.proto' -e 'ip=@["ipv4-address"][0].address' -e 'ut=@.uptime' \
 		-e 'dev=@.device' 2>/dev/null)"

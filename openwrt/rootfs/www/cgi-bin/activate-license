@@ -27,7 +27,7 @@ password="$(field_str password)"
 command -v curl >/dev/null 2>&1 || fail "curl is not installed on this router - install it first (opkg install curl)."
 
 wan_up="false"
-ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up="true"
+wan_is_up && wan_up="true"
 [ "$wan_up" = "true" ] || fail "No internet connection. Connect your antenna to the internet and try again."
 
 device_mac="$(get_device_mac)"
