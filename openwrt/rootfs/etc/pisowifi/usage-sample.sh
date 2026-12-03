@@ -20,6 +20,10 @@ mkdir -p "$S" "$DATA_DIR"
 mkdir "$S/lock" 2>/dev/null || exit 0
 trap 'rmdir "$S/lock"' EXIT
 
+# Unrelated to usage, but this already runs every 5 minutes: end
+# always-allowed devices whose time is up (IP Binding page; config.sh).
+vip_sweep
+
 now_ts="$(date +%s)"
 hour=$(( now_ts - now_ts % 3600 ))
 tz="$(date +%z 2>/dev/null)"

@@ -115,6 +115,18 @@ export function SettingsPage() {
   }
 
   async function handleSave() {
+    const ssid = guestSsid.trim()
+    const ssidProblem = !ssid
+      ? 'Enter a WiFi network name.'
+      : new TextEncoder().encode(ssid).length > 32
+        ? 'WiFi name is too long - 32 characters at most (emoji count as 2-4).'
+        : /["\\\u0000-\u001f\u007f]/.test(ssid)
+          ? 'WiFi name can’t contain quotes or backslashes.'
+          : ''
+    if (ssidProblem) {
+      setMessage({ text: ssidProblem, isError: true })
+      return
+    }
     setBusy(true)
     setMessage(undefined)
     try {
@@ -122,8 +134,9 @@ export function SettingsPage() {
         minutes_per_peso: parseInt(minutesPerPeso, 10),
         portal_title: portalTitle,
         shared_secret: sharedSecret,
-        guest_ssid: guestSsid,
+        guest_ssid: ssid,
       })
+      setGuestSsid(ssid)
       setMessage({ text: 'Saved.', isError: false })
     } catch (err) {
       setMessage({ text: err instanceof ApiError ? err.message : 'Save failed', isError: true })
@@ -174,7 +187,7 @@ export function SettingsPage() {
             label="WiFi Network Name"
             value={guestSsid}
             onChange={setGuestSsid}
-            hint="What customers see when connecting - safe to rename anytime, the ESP32 is on its own separate network"
+            hint={`What customers see in their WiFi list (${new TextEncoder().encode(guestSsid.trim()).length}/32). Renaming restarts the WiFi for a few seconds and customers must pick the new name. The coinslot has its own network and isn't affected.`}
           />
         </div>
       </Card>

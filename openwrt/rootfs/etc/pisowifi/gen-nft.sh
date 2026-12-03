@@ -55,6 +55,14 @@ table inet pisowifi {
 		type ether_addr
 	}
 
+	# Always-allowed devices (admin: IP Binding) - no portal, no payment.
+	# An element without a timeout stays until removed; one with a timeout
+	# ends on its own. Re-seeded from DEVICES_FILE below (vip_reseed).
+	set vip {
+		type ether_addr
+		flags timeout
+	}
+
 	# Per-client live data usage, keyed by LAN IP (not MAC: the forwarded
 	# WAN->LAN leg sees the upstream router's MAC, not the client's, so IP
 	# is the only address stable in both directions). Dynamic sets
@@ -108,6 +116,7 @@ cat >> "$RULES_FILE" <<EOF
 		# address. It comes first so paid clients (@allow, below) get it too.
 		# A no-op while the LAN really is $PORTAL_ADDR.
 		iifname "$LAN_IFACE" ip daddr $PORTAL_ADDR counter redirect
+		iifname "$LAN_IFACE" ether saddr @vip counter accept
 		iifname "$LAN_IFACE" ether saddr @allow counter accept
 		iifname "$LAN_IFACE" tcp dport 80 counter redirect to :$PORTAL_PORT
 	}
@@ -117,6 +126,9 @@ cat >> "$RULES_FILE" <<EOF
 		iifname "$LAN_IFACE" ether saddr @blocked counter reject
 		iifname "$LAN_IFACE" oifname "$WAN_IFACE" update @upload_bytes { ip saddr counter }
 		iifname "$WAN_IFACE" oifname "$LAN_IFACE" update @download_bytes { ip daddr counter }
+		# Allowed devices go out before the speed tiers: no cap applies.
+		# (Blocked still wins - that reject is the first rule.)
+		iifname "$LAN_IFACE" ether saddr @vip counter accept
 EOF
 
 while read -r amount _minutes mbps; do
@@ -146,6 +158,7 @@ while read -r mac; do
 	[ -z "$mac" ] && continue
 	nft add element inet pisowifi blocked "{ $mac }" 2>/dev/null
 done < "$BLOCKED_FILE"
+vip_reseed
 
 # Table regeneration wipes the allow set, byte counters and tier
 # memberships along with it (see note above) - without this, any WAN

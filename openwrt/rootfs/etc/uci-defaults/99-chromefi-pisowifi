@@ -47,13 +47,22 @@ uci commit uhttpd
 # changes - see config.h's own comment for why that separation matters.
 # radio0 ships disabled on a fresh image build until explicitly turned on.
 uci set wireless.radio0.disabled='0'
+# This script runs again after every firmware update (config kept), so the
+# network name the owner chose must survive it: customers' phones remember
+# the network by name, and a reset to the default makes it look like the
+# WiFi vanished (and the phones stop auto-joining).
+guest_ssid="$(uci -q get wireless.guest.ssid)"
+[ -n "$guest_ssid" ] || guest_ssid='ChromeFi PisoWifi'
 uci -q delete wireless.guest
 uci set wireless.guest='wifi-iface'
 uci set wireless.guest.device='radio0'
 uci set wireless.guest.mode='ap'
 uci set wireless.guest.network='lan'
-uci set wireless.guest.ssid='ChromeFi PisoWifi'
+uci set wireless.guest.ssid="$guest_ssid"
 uci set wireless.guest.encryption='none'
+# Always broadcast: the customer network must show in every phone's list.
+uci set wireless.guest.hidden='0'
+uci set wireless.guest.disabled='0'
 # Without these, hostapd's own inactivity poll can deauthenticate a
 # PAYING customer's phone after as little as ~80s of no traffic - a
 # phone's WiFi radio aggressively power-saves (screen off, or iOS closing

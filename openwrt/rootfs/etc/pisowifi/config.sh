@@ -141,6 +141,13 @@ RATES_FILE="$DATA_DIR/rates.txt"
 # the system at all. Persistent (an admin policy decision, not session
 # state) and mirrored live into the nft "blocked" set by gen-nft.sh.
 BLOCKED_FILE="$DATA_DIR/blocked_macs.txt"
+# Devices the admin has set up on the IP Binding page, one per line:
+#   "<mac>|<allowed 0/1>|<allowed until epoch, 0 = no end>|<name>|<notes>"
+# "Allowed" devices skip the portal and use the internet free (nft set
+# "vip", seeded by gen-nft.sh). A device's fixed IP is not kept here: it is
+# a DHCP reservation in uci (dhcp.cf_<mac without colons>), which dnsmasq
+# reads and lan-guard.sh moves along with the LAN subnet.
+DEVICES_FILE="$DATA_DIR/devices.txt"
 # Scheduled promos - format next to campaigns_active() below.
 CAMPAIGNS_FILE="$DATA_DIR/campaigns.txt"
 # Optional banner per campaign, "<id>.jpg", shown on the portal while it runs.
@@ -573,6 +580,45 @@ unblock_mac() {
 		mv "$BLOCKED_FILE.tmp" "$BLOCKED_FILE"
 	fi
 	nft delete element inet pisowifi blocked "{ $mac }" 2>/dev/null
+}
+
+# --- Always-allowed devices (IP Binding page) ---------------------------
+# Longest nft element timeout used: 20 days, safely under the 2^31 ms some
+# kernels cap timeouts at. A device allowed for longer goes in without a
+# timeout, and vip_sweep (usage-sample.sh, every 5 minutes) takes it out
+# once its time is up - so a long allowance can end up to 5 minutes late.
+VIP_TIMEOUT_MAX=1728000
+
+# vip_apply <mac> <allowed 0/1> <until epoch, 0 = no end> - makes the live
+# nft "vip" set match one device's rule.
+vip_apply() {
+	nft delete element inet pisowifi vip "{ $1 }" 2>/dev/null
+	[ "$2" = "1" ] || return 0
+	if [ "$3" -gt 0 ] 2>/dev/null; then
+		_vip_left=$(( $3 - $(now) ))
+		[ "$_vip_left" -gt 0 ] || return 0
+		if [ "$_vip_left" -le "$VIP_TIMEOUT_MAX" ]; then
+			nft add element inet pisowifi vip "{ $1 timeout ${_vip_left}s }" 2>/dev/null
+			return 0
+		fi
+	fi
+	nft add element inet pisowifi vip "{ $1 }" 2>/dev/null
+}
+
+# Re-adds every allowed device (gen-nft.sh, after the table is rebuilt).
+vip_reseed() {
+	[ -s "$DEVICES_FILE" ] || return 0
+	while IFS='|' read -r _vr_mac _vr_allow _vr_until _vr_rest; do
+		[ "$_vr_allow" = "1" ] && vip_apply "$_vr_mac" 1 "${_vr_until:-0}"
+	done < "$DEVICES_FILE"
+}
+
+# Takes out allowances whose end time has passed (see VIP_TIMEOUT_MAX).
+vip_sweep() {
+	[ -s "$DEVICES_FILE" ] || return 0
+	for _vs_mac in $(awk -F'|' -v now="$(now)" '$2 == "1" && $3 + 0 > 0 && $3 + 0 <= now { print $1 }' "$DEVICES_FILE"); do
+		nft delete element inet pisowifi vip "{ $_vs_mac }" 2>/dev/null
+	done
 }
 
 # A paused session is forfeited (simply dropped, nothing left to resume)

@@ -1,0 +1,205 @@
+#!/bin/sh
+# Admin: IP Binding - special rules for particular devices.
+#   GET  -> the devices set up here (name, notes, fixed IP, always-allowed
+#           and until when), the blocked list, and the devices on the LAN
+#           now (DHCP leases) to pick from.
+#   POST {"action":"save","mac":"..","name":"..","notes":"..","ip":"10.0.0.50"|"",
+#         "allow":0|1,"allow_until":<epoch>|0}
+#   POST {"action":"remove","mac":".."}
+# Blocking and unblocking go through session-action, same as the Sessions
+# page. File format of DEVICES_FILE and how "allowed" works: config.sh.
+# A fixed IP is a dnsmasq reservation (uci dhcp.cf_<mac without colons>):
+# the device gets it the next time it asks for an address (reconnects, or
+# renews its lease).
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+LEASES="$(uci -q get dhcp.@dnsmasq[0].leasefile)"
+[ -n "$LEASES" ] || LEASES=/tmp/dhcp.leases
+
+# Every dhcp option as "<section> <option> <value>" (uci show quotes values).
+uci_options() {
+	uci -q show dhcp | sed -n "s/^dhcp\.\([^.]*\)\.\([^.=]*\)='\(.*\)'$/\1 \2 \3/p"
+}
+
+lan_ip() {
+	_l="$(uci -q get network.lan.ipaddr)"
+	_l="${_l%%/*}"
+	echo "${_l:-$PORTAL_ADDR}"
+}
+
+list_json() {
+	router="$(lan_ip)"
+	# Fixed IPs set here, as "mac ip" lines.
+	binds="$(uci_options | awk '
+		$1 ~ /^cf_[0-9a-f]+$/ && $2 == "mac" { mac[$1] = tolower($3) }
+		$1 ~ /^cf_[0-9a-f]+$/ && $2 == "ip" { ip[$1] = $3 }
+		END { for (s in mac) if (ip[s] != "") print mac[s], ip[s] }')"
+	json_header
+	printf '{"status":"ok","router_ip":"%s","now":%s,' "$router" "$(now)"
+	[ -f "$DEVICES_FILE" ] || : > "$DEVICES_FILE"
+	[ -f "$LEASES" ] || LEASES=/dev/null
+	printf '%s\n' "$binds" | awk -v devfile="$DEVICES_FILE" -v leasefile="$LEASES" -v blkfile="$BLOCKED_FILE" '
+		function clean(s) { gsub(/["\\]/, "", s); gsub(/[\001-\037]/, "", s); return s }
+		{ if ($1 != "") bindip[$1] = $2 }
+		END {
+			# dnsmasq: "<expiry> <mac> <ip> <hostname|*> <client id>"
+			while ((getline l < leasefile) > 0) {
+				split(l, f, " ")
+				m = tolower(f[2]); if (m == "") continue
+				nl++; lmac[nl] = m; lip[nl] = f[3]; lhost[nl] = (f[4] == "*" ? "" : clean(f[4]))
+				host[m] = lhost[nl]; curip[m] = f[3]
+			}
+			printf "\"devices\":["
+			n = 0
+			while ((getline l < devfile) > 0) {
+				split(l, f, "|")
+				if (f[1] == "") continue
+				seen[f[1]] = 1
+				printf "%s{\"mac\":\"%s\",\"allow\":%d,\"allow_until\":%d,\"name\":\"%s\",\"notes\":\"%s\",\"ip\":\"%s\",\"current_ip\":\"%s\",\"hostname\":\"%s\"}", \
+					(n++ ? "," : ""), f[1], f[2], f[3], clean(f[4]), clean(f[5]), bindip[f[1]], curip[f[1]], host[f[1]]
+				name[f[1]] = clean(f[4])
+			}
+			# A reservation made outside this page (by hand in uci) still shows.
+			for (m in bindip) if (!(m in seen))
+				printf "%s{\"mac\":\"%s\",\"allow\":0,\"allow_until\":0,\"name\":\"\",\"notes\":\"\",\"ip\":\"%s\",\"current_ip\":\"%s\",\"hostname\":\"%s\"}", \
+					(n++ ? "," : ""), m, bindip[m], curip[m], host[m]
+			printf "],\"blocked\":["
+			n = 0
+			while ((getline l < blkfile) > 0) {
+				if (l == "") continue
+				printf "%s{\"mac\":\"%s\",\"name\":\"%s\",\"hostname\":\"%s\",\"current_ip\":\"%s\"}", (n++ ? "," : ""), l, name[l], host[l], curip[l]
+			}
+			printf "],\"leases\":["
+			for (i = 1; i <= nl; i++)
+				printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\"}", (i > 1 ? "," : ""), lmac[i], lip[i], lhost[i]
+			printf "]}\n"
+		}'
+}
+
+if [ "$REQUEST_METHOD" = "GET" ]; then
+	list_json
+	exit 0
+fi
+
+require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+
+content_length="${CONTENT_LENGTH:-0}"
+case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
+[ "$content_length" -le 4096 ] || fail "request too large"
+body="$(head -c "$content_length")"
+str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p"; }
+num() { echo "$body" | sed -n "s/.*\"$1\" *: *\([0-9][0-9]*\).*/\1/p"; }
+
+action="$(str action)"
+mac="$(str mac | tr 'A-Z' 'a-z')"
+case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) fail "enter a valid MAC address, like aa:bb:cc:dd:ee:ff" ;;
+esac
+case "$mac" in
+	00:00:00:00:00:00 | ff:ff:ff:ff:ff:ff) fail "that MAC address can't be used" ;;
+esac
+sec="cf_$(echo "$mac" | tr -d ':')"
+
+# Drops this device's line from DEVICES_FILE ($1 = replacement line or '').
+rewrite_device() {
+	touch "$DEVICES_FILE"
+	awk -F'|' -v m="$mac" -v repl="$1" '
+		$1 == m { if (repl != "") print repl; done = 1; next }
+		$1 != "" { print }
+		END { if (!done && repl != "") print repl }
+	' "$DEVICES_FILE" > "$DEVICES_FILE.tmp" && mv "$DEVICES_FILE.tmp" "$DEVICES_FILE"
+}
+
+dnsmasq_reload() {
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+}
+
+case "$action" in
+remove)
+	rewrite_device ""
+	vip_apply "$mac" 0 0
+	if uci -q get "dhcp.$sec" >/dev/null; then
+		uci delete "dhcp.$sec"
+		dnsmasq_reload
+	fi
+	list_json
+	exit 0
+	;;
+save) ;;
+*) fail "unknown action" ;;
+esac
+
+# --- save: check everything before changing anything ---
+# Name and notes can't carry the file's separator, quotes, backslashes or
+# control characters (they'd break the file or the JSON).
+name="$(str name | tr -d '|"\\' | tr -d '\000-\037' | sed 's/^ *//; s/ *$//')"
+notes="$(str notes | tr -d '|"\\' | tr -d '\000-\037' | sed 's/^ *//; s/ *$//')"
+[ "${#name}" -le 60 ] || fail "keep the name shorter (about 40 letters at most)"
+[ "${#notes}" -le 300 ] || fail "keep the notes shorter (about 200 letters at most)"
+
+allow="$(num allow)"
+[ "$allow" = "1" ] || allow=0
+until="$(num allow_until | sed 's/^0*//')"
+case "$until" in ''|*[!0-9]*) until=0 ;; esac
+[ "${#until}" -le 10 ] || fail "pick a valid end date"
+if [ "$allow" = "1" ] && [ "$until" -gt 0 ] && [ "$until" -le "$(now)" ]; then
+	fail "the end date has already passed"
+fi
+[ "$allow" = "1" ] || until=0
+
+ip="$(str ip)"
+if [ -n "$ip" ]; then
+	router="$(lan_ip)"
+	prefix="${router%.*}."
+	echo "$ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || fail "enter the fixed IP like ${prefix}50"
+	case "$ip" in "$prefix"*) ;; *) fail "the fixed IP must start with $prefix (the WiFi's network)" ;; esac
+	hostpart="$(echo "${ip##*.}" | sed 's/^0*//')"
+	case "$hostpart" in ''|*[!0-9]*) hostpart=0 ;; esac
+	{ [ "$hostpart" -ge 2 ] && [ "$hostpart" -le 254 ]; } || fail "the last number of the IP must be 2 to 254"
+	ip="$prefix$hostpart"
+	[ "$ip" != "$router" ] || fail "$ip is the router itself - pick another"
+	# Not reserved for another device (here, or the coinslot's own).
+	other="$(uci_options | awk -v ip="$ip" -v me="$sec" '$2 == "ip" && $3 == ip && $1 != me { print $1; exit }')"
+	if [ -n "$other" ]; then
+		[ "$other" = "pisowifi_esp32" ] && fail "$ip is reserved for the coinslot - pick another"
+		fail "$ip is already reserved for another device - pick another"
+	fi
+	# Not handed to another device right now.
+	if [ -f "$LEASES" ]; then
+		holder="$(awk -v ip="$ip" -v m="$mac" '$3 == ip && tolower($2) != m { print tolower($2), $4; exit }' "$LEASES")"
+		[ -z "$holder" ] || fail "$ip is in use by another device now (${holder%% *}) - pick another"
+	fi
+fi
+
+touch "$DEVICES_FILE"
+if ! grep -q "^$mac|" "$DEVICES_FILE"; then
+	[ "$(grep -c . "$DEVICES_FILE")" -lt 200 ] || fail "up to 200 devices - remove one first"
+fi
+
+rewrite_device "$mac|$allow|$until|$name|$notes"
+vip_apply "$mac" "$allow" "$until"
+
+cur_ip="$(uci -q get "dhcp.$sec.ip")"
+if [ -n "$ip" ]; then
+	if [ "$cur_ip" != "$ip" ] || [ "$(uci -q get "dhcp.$sec.mac")" != "$mac" ]; then
+		uci set "dhcp.$sec=host"
+		uci set "dhcp.$sec.mac=$mac"
+		uci set "dhcp.$sec.ip=$ip"
+		dnsmasq_reload
+	fi
+elif [ -n "$cur_ip" ] || uci -q get "dhcp.$sec" >/dev/null; then
+	uci delete "dhcp.$sec"
+	dnsmasq_reload
+fi
+
+list_json

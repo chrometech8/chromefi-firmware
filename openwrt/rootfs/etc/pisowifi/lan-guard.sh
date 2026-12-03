@@ -120,6 +120,12 @@ run_guard() {
 		uci set dhcp.pisowifi_esp32.ip="$(rebase_ip "$res_ip" "$desired")"
 		uci commit dhcp
 	fi
+	# Same for the fixed IPs set on the IP Binding page (dhcp.cf_*).
+	for sec in $(uci -q show dhcp | awk -F'[.=]' '$2 ~ /^cf_[0-9a-f]+$/ && $3 == "ip" { print $2 }'); do
+		bind_ip="$(uci -q get "dhcp.$sec.ip")"
+		[ -n "$bind_ip" ] && uci set "dhcp.$sec.ip=$(rebase_ip "$bind_ip" "$desired")"
+	done
+	uci commit dhcp
 	set_ip="$(uci -q get pisowifi.settings.esp32_ip)"
 	if [ -n "$set_ip" ]; then
 		uci set pisowifi.settings.esp32_ip="$(rebase_ip "$set_ip" "$desired")"

@@ -8,6 +8,7 @@ import { CampaignsPage } from './pages/CampaignsPage.tsx'
 import { CoinslotPage } from './pages/CoinslotPage.tsx'
 import { DashboardPage } from './pages/DashboardPage.tsx'
 import { DataUsagePage } from './pages/DataUsagePage.tsx'
+import { IpBindingPage } from './pages/IpBindingPage.tsx'
 import { PLANS, PlannedPage } from './pages/PlannedPage.tsx'
 import { RatesPage } from './pages/RatesPage.tsx'
 import { RevenuePage } from './pages/RevenuePage.tsx'
@@ -43,6 +44,8 @@ function Page({ view, onNavigate }: { view: ViewKey; onNavigate: (v: ViewKey) =>
       return <DataUsagePage />
     case 'campaigns':
       return <CampaignsPage />
+    case 'ip-binding':
+      return <IpBindingPage />
     case 'voucher-design':
       return <VoucherDesignPage />
     default:

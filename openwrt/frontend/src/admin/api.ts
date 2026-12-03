@@ -139,6 +139,35 @@ export const endSession = (mac: string) => apiJson<{}>(apiPost('session-action',
 export const blockMac = (mac: string) => apiJson<{}>(apiPost('session-action', { action: 'block', mac }))
 export const unblockMac = (mac: string) => apiJson<{}>(apiPost('session-action', { action: 'unblock', mac }))
 
+/** A device set up on the IP Binding page. */
+export type DeviceRule = {
+  mac: string
+  name: string
+  notes: string
+  /** Fixed IP (a DHCP reservation), '' = none. */
+  ip: string
+  /** 1 = skips the portal and uses the internet free. */
+  allow: number
+  /** Epoch the free access ends, 0 = no end. */
+  allow_until: number
+  /** Its address right now, from DHCP ('' = not connected). */
+  current_ip: string
+  hostname: string
+}
+export type DeviceRuleInput = Pick<DeviceRule, 'mac' | 'name' | 'notes' | 'ip' | 'allow' | 'allow_until'>
+export type DeviceList = {
+  router_ip: string
+  /** Router clock (epoch), to judge "expired" without trusting this browser's clock. */
+  now: number
+  devices: DeviceRule[]
+  blocked: { mac: string; name: string; hostname: string; current_ip: string }[]
+  /** Devices that have an address from the router now. */
+  leases: { mac: string; ip: string; hostname: string }[]
+}
+export const getDevices = () => apiJson<DeviceList>(apiGet('devices'))
+export const saveDevice = (d: DeviceRuleInput) => apiJson<DeviceList>(apiPost('devices', { action: 'save', ...d }))
+export const removeDevice = (mac: string) => apiJson<DeviceList>(apiPost('devices', { action: 'remove', mac }))
+
 export type Rate = { amount: number; minutes: number; mbps: number }
 
 export const getRates = () => apiJson<{ rates: Rate[] }>(apiGet('rates'))

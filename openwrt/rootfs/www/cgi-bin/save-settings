@@ -51,7 +51,7 @@ coinslot_enabled="$(field_bool coinslot_enabled)"
 esp32_coin_pin="$(field_num esp32_coin_pin)"
 esp32_relay_pin="$(field_num esp32_relay_pin)"
 relay_active_window_secs="$(field_num relay_active_window_secs)"
-guest_ssid="$(field_str guest_ssid)"
+guest_ssid="$(field_str guest_ssid | sed 's/^ *//; s/ *$//')"
 theme="$(field_str theme)"
 
 # A NEW shared secret must be strong and URL-safe (the ESP32 sends it as a
@@ -65,6 +65,18 @@ if [ -n "$shared_secret" ] && [ "$shared_secret" != "$SHARED_SECRET" ]; then
 		*[!A-Za-z0-9_-]*) fail "shared secret may only contain letters, numbers, _ and -" ;;
 	esac
 	secret_is_weak "$shared_secret" && fail "shared secret is too weak - use the random secret the latest ChromeFi Flasher generates (at least 16 characters, not the ESP32's MAC)"
+fi
+
+# WiFi name: a bad one keeps the access point from starting at all (no
+# network shows anywhere) or shows differently per phone. 32 bytes is the
+# 802.11 limit (emoji and accented letters take 2-4 bytes each). A quote or
+# backslash can't be carried through this parser intact, so refuse them.
+if [ -n "$guest_ssid" ]; then
+	[ "$(printf '%s' "$guest_ssid" | wc -c)" -le 32 ] || fail "WiFi name is too long - 32 characters at most (emoji count as 2-4)"
+	case "$guest_ssid" in
+		*'"'* | *'\'*) fail "WiFi name can't contain quotes or backslashes" ;;
+	esac
+	[ "$(printf '%s' "$guest_ssid" | tr -d '\000-\037\177')" = "$guest_ssid" ] || fail "WiFi name contains invalid characters"
 fi
 
 [ -n "$minutes_per_peso" ] && [ "$minutes_per_peso" -le 0 ] && fail "minutes_per_peso must be positive"
@@ -107,8 +119,15 @@ fi
 
 # Only the guest-facing network - wireless.esp32mgmt (the ESP32's own
 # fixed, hidden network) is never touched here.
-if [ -n "$guest_ssid" ]; then
+# Restart WiFi only when the name actually changes: the Settings page sends
+# the name with every save, and each restart drops every customer and takes
+# the network off the air for a few seconds (iPhones can then keep it out
+# of their list for up to a minute).
+if [ -n "$guest_ssid" ] && { [ "$guest_ssid" != "$(uci -q get wireless.guest.ssid)" ] \
+	|| [ "$(uci -q get wireless.guest.hidden)" = "1" ] || [ "$(uci -q get wireless.guest.disabled)" = "1" ]; }; then
 	uci set wireless.guest.ssid="$guest_ssid"
+	uci set wireless.guest.hidden='0'
+	uci set wireless.guest.disabled='0'
 	uci commit wireless
 	wifi reload
 fi

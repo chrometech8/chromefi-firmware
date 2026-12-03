@@ -27,12 +27,6 @@ export const PLANS: Partial<Record<ViewKey, Plan>> = {
     ],
     today: { text: 'Firmware, license, restart and board health are on System.', view: 'system', link: 'Open System' },
   },
-  'ip-binding': {
-    title: 'IP Binding',
-    summary: 'Special rules for particular devices.',
-    planned: ['Bind a device (MAC) to a fixed IP', 'Always-allowed devices, with a name, notes and expiry', 'Blocked devices list'],
-    today: { text: 'Devices can be blocked and unblocked from Connected Users.', view: 'sessions', link: 'Open Connected Users' },
-  },
   wallet: {
     title: 'Wallet',
     summary: 'Your ChromeFi account balance, for cloud services and fees.',
