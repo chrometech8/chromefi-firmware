@@ -30,6 +30,28 @@ portMUX_TYPE muxPulse = portMUX_INITIALIZER_UNLOCKED;
 
 String serialLineBuf;
 uint32_t lastWifiAttemptMs = 0;
+uint32_t lastSerialRxMs = 0; // last byte from the Flasher (or a person) on USB serial
+
+// Self-recovery. The router can't reach this unit while it's off the WiFi
+// (and never connects to it anyway), so getting back online after the
+// router reboots - a firmware update, a power cut - is this unit's job.
+// lastRouterReplyMs is the last time the router answered anything at all
+// (even "bad secret": the link works, and restarting won't fix a secret).
+uint32_t lastRouterReplyMs = 0;
+// Driver-level reset of the WiFi stack after this many failed joins in a
+// row: right after the router reboots, the ESP32 driver can get stuck
+// failing every join (the router logs "did not acknowledge authentication
+// response") until its WiFi is fully restarted.
+const uint8_t WIFI_RESET_AFTER_FAILED_JOINS = 3;
+uint8_t failedJoins = 0;
+// Last resort: restart the whole ESP32 when the router hasn't answered
+// for this long. A router update reboot takes ~3 minutes, so this only
+// fires when the unit is genuinely stuck - and repeats harmlessly (every
+// few minutes) while the router is really off.
+const uint32_t RESTART_AFTER_NO_ROUTER_MS = 4UL * 60UL * 1000UL;
+// Never restart while someone is talking to it over USB serial (Flasher
+// provisioning, a technician reading the log).
+const uint32_t SERIAL_QUIET_BEFORE_RESTART_MS = 5UL * 60UL * 1000UL;
 
 // Relay/coinslot power gating: the coin acceptor has no power at all
 // unless the router says so (relayEnergized mirrors the router's own
@@ -214,6 +236,7 @@ void handleSerialLine(const String& line) {
 
 void pollSerialConfig() {
   while (Serial.available()) {
+    lastSerialRxMs = millis();
     char c = (char)Serial.read();
     if (c == '\n') {
       serialLineBuf.trim();
@@ -234,8 +257,21 @@ void maintainWiFi() {
   if (t - lastWifiAttemptMs < 10000) return;
   lastWifiAttemptMs = t;
 
+  if (failedJoins >= WIFI_RESET_AFTER_FAILED_JOINS) {
+    // Full WiFi restart, not just another begin(): clears whatever state
+    // the driver got stuck in while the router was away.
+    Serial.println("WiFi: resetting the WiFi radio after repeated failed joins");
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    delay(500);
+    failedJoins = 0;
+  }
+
   Serial.println("WiFi: connecting...");
   WiFi.mode(WIFI_STA);
+  // Power save off: in modem-sleep the radio can miss the router's join
+  // replies (and the 2 s polls keep it awake anyway). Mains-powered.
+  WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   uint32_t start = millis();
@@ -245,11 +281,30 @@ void maintainWiFi() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
+    failedJoins = 0;
     Serial.print("WiFi: connected, IP ");
     Serial.println(WiFi.localIP());
   } else {
+    failedJoins++;
+    // Stop this attempt before the next one: begin() on top of a join
+    // still in progress is what wedges the driver.
+    WiFi.disconnect();
     Serial.println("WiFi: connect attempt failed, will retry");
   }
+}
+
+// Restarts the ESP32 when the router has been unreachable for too long
+// (see RESTART_AFTER_NO_ROUTER_MS), unless coins are still being counted
+// or delivered - those would be lost - or the serial port is in use.
+void restartIfCutOff(bool creditPending, uint32_t pulsesWaiting) {
+  uint32_t now = millis();
+  if (now - lastRouterReplyMs < RESTART_AFTER_NO_ROUTER_MS) return;
+  if (creditPending || pulsesWaiting > 0) return;
+  if (lastSerialRxMs != 0 && now - lastSerialRxMs < SERIAL_QUIET_BEFORE_RESTART_MS) return;
+  Serial.printf("router unreachable for %us - restarting to recover\n",
+                (unsigned)((now - lastRouterReplyMs) / 1000));
+  delay(200);
+  ESP.restart();
 }
 
 uint32_t lastPollMs = 0;
@@ -294,6 +349,7 @@ void pollEsp32State() {
     return;
   }
   pollFailures = 0;
+  lastRouterReplyMs = millis();
   if (code != 200) {
     http.end();
     return;
@@ -335,6 +391,7 @@ CreditResult sendCredit(uint32_t pesos, const String &seq) {
 
   Serial.printf("credit amount=%u seq=%s -> HTTP %d: %s\n", pesos, seq.c_str(), code, resp.c_str());
   if (code != 200) return CREDIT_NO_ANSWER;
+  lastRouterReplyMs = millis();
   return resp.indexOf("\"status\":\"ok\"") >= 0 ? CREDIT_OK : CREDIT_REJECTED;
 }
 
@@ -379,6 +436,10 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   loadConfig();
+  // This sketch manages reconnecting itself (maintainWiFi); the driver's
+  // own auto-reconnect would race it. Nothing to save to flash either.
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
 
   // Needed before WiFi.macAddress() returns the real station MAC, and
   // before any WiFi.begin() call later - set once, up front. Right after
@@ -447,6 +508,7 @@ void loop() {
     }
   }
   serviceCredit();
+  restartIfCutOff(pendingCredit.active, count);
 
   delay(5);
 }
