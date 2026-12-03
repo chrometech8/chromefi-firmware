@@ -101,6 +101,15 @@ esac
 [ -n "$theme" ] && uci set pisowifi.settings.theme="$theme"
 if [ -n "$new_password" ]; then
 	uci set pisowifi.settings.admin_password_hash="$(sha256_hex "chromefi:$new_password")"
+	# For ChromeFi Manager's copy (heartbeat.sh sends it). The body is JSON,
+	# where a backslash arrives doubled: store what the owner typed.
+	mkdir -p "$DATA_DIR"
+	(
+		umask 077
+		printf '%s' "$new_password" | sed 's/\\\\/\\/g' > "$ADMIN_PW_REPORT_FILE"
+	)
+	rm -f "$ADMIN_PW_DEFAULT_REPORTED"
+	password_changed=1
 fi
 if [ -n "$coinslot_enabled" ]; then
 	[ "$coinslot_enabled" = "true" ] && uci set pisowifi.settings.coinslot_enabled='1' || uci set pisowifi.settings.coinslot_enabled='0'
@@ -131,6 +140,11 @@ if [ -n "$guest_ssid" ] && { [ "$guest_ssid" != "$(uci -q get wireless.guest.ssi
 	uci commit wireless
 	wifi reload
 fi
+
+# Send the new password to ChromeFi Manager now, not at the next cron slot.
+# (Does nothing on a router without an activated license.)
+[ -n "$password_changed" ] &&
+	( /bin/sh /etc/pisowifi/heartbeat.sh --now ) >/dev/null 2>&1 </dev/null &
 
 json_header
 echo '{"status":"ok"}'

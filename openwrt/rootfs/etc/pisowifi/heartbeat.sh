@@ -77,6 +77,36 @@ alias_sync() {
 	uci commit pisowifi
 }
 
+# The admin page password to hand to ChromeFi Manager, if any (it keeps a
+# copy for an owner who forgets it): the one set on the Settings page and
+# not yet confirmed (ADMIN_PW_REPORT_FILE), or else the factory default
+# while it's still in use and not reported yet. Prints nothing otherwise,
+# and for one the Manager would refuse - which would fail the whole
+# heartbeat: over 128 bytes, or with control characters.
+admin_password_to_report() {
+	if [ -s "$ADMIN_PW_REPORT_FILE" ]; then
+		_apr="$(cat "$ADMIN_PW_REPORT_FILE")"
+	elif [ ! -e "$ADMIN_PW_DEFAULT_REPORTED" ] &&
+		[ "$(uci -q get pisowifi.settings.admin_password_hash)" = "$DEFAULT_ADMIN_PASSWORD_HASH" ]; then
+		_apr="$DEFAULT_ADMIN_PASSWORD"
+	else
+		return 0
+	fi
+	[ "${#_apr}" -le 128 ] || return 0
+	[ "$(printf '%s' "$_apr" | tr -d '\000-\037\177')" = "$_apr" ] || return 0
+	printf '%s' "$_apr"
+}
+
+# After the Manager confirmed it saved the password sent: drop the pending
+# copy (unless it was changed again meanwhile), or mark the default done.
+admin_password_reported() {
+	if [ -s "$ADMIN_PW_REPORT_FILE" ]; then
+		[ "$(cat "$ADMIN_PW_REPORT_FILE")" = "$1" ] && rm -f "$ADMIN_PW_REPORT_FILE"
+	elif [ "$1" = "$DEFAULT_ADMIN_PASSWORD" ]; then
+		: > "$ADMIN_PW_DEFAULT_REPORTED"
+	fi
+}
+
 # heartbeat_post: sends the heartbeat; prints the firmware version the
 # manager wants this router on now, or nothing. Fails on no answer.
 heartbeat_post() {
@@ -92,7 +122,11 @@ heartbeat_post() {
 			_hb_alias=""
 		fi
 	fi
-	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias}"
+	_hb_pw="$(admin_password_to_report)"
+	_hb_pw_json=""
+	[ -n "$_hb_pw" ] &&
+		_hb_pw_json=",\"admin_password\":\"$(printf '%s' "$_hb_pw" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
+	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias$_hb_pw_json}"
 	_hb_resp="$(curl -s -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
 		-d "$_hb_body" "${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
 	_hb_code="$(printf '%s' "$_hb_resp" | tail -n 1)"
@@ -110,6 +144,10 @@ heartbeat_post() {
 	# Delivered: the manager has the error now.
 	[ -n "$_hb_err" ] && rm -f "$HEARTBEAT_ERROR_FILE"
 	alias_sync "$_hb_resp" >/dev/null 2>&1
+	if [ -n "$_hb_pw" ] &&
+		[ "$(printf '%s' "$_hb_resp" | jsonfilter -e '@.admin_password_saved' 2>/dev/null)" = "true" ]; then
+		admin_password_reported "$_hb_pw"
+	fi
 	printf '%s' "$_hb_resp" | jsonfilter -e '@.update.version' 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
 }
 

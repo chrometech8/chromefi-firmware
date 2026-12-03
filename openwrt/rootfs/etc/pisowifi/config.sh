@@ -132,6 +132,18 @@ COIN_SEQ_FILE="$STATE_DIR/coin_seq"
 
 # Earnings/vouchers - persistent (part of the overlay), survives reboot.
 DATA_DIR="/etc/pisowifi/data"
+# The admin page password, after a change there, until heartbeat.sh has
+# handed it to ChromeFi Manager (which keeps a copy for an owner who
+# forgets it); root-only, deleted once the Manager confirms.
+ADMIN_PW_REPORT_FILE="$DATA_DIR/admin_password_report"
+# The factory default (etc/config/pisowifi). While still in use the
+# heartbeat reports it once, marked done by ADMIN_PW_DEFAULT_REPORTED; a
+# hard reset wipes DATA_DIR, so a router back on the default reports it
+# again.
+DEFAULT_ADMIN_PASSWORD="admin"
+# sha256("chromefi:admin"), as stored in admin_password_hash.
+DEFAULT_ADMIN_PASSWORD_HASH="7e1a88ad0f199c57686b66b03e362bc685f14ca7947119267fec394eec297448"
+ADMIN_PW_DEFAULT_REPORTED="$DATA_DIR/admin_password_default_reported"
 TRANSACTIONS_LOG="$DATA_DIR/transactions.log"
 # The log above keeps only recent transactions (TX_KEEP_DAYS, at most
 # TX_KEEP_LINES): it would otherwise grow for years, until reading it takes
