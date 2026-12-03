@@ -5,6 +5,47 @@ coinslot firmware (`esp32/pisowifi_coinslot/`), and the ChromeFi Flasher
 desktop app (`flasher/`) -- and publishes finished builds straight to
 ChromeFi Manager, no manual admin upload.
 
+## Pushing changes
+
+Commit straight to `main`: no feature branches, no pull requests. GitHub
+never merges a pushed branch by itself, so work pushed anywhere else
+doesn't reach `main` or the release workflows.
+
+Once per clone (WSL), so `git pull` rebases your commits on top of the
+`VERSION` bumps the release workflows commit to `main`, instead of
+stopping with "divergent branches":
+
+```sh
+git config pull.rebase true
+```
+
+Every push:
+
+```sh
+git status -sb   # first line must read: ## main...origin/main
+git pull         # takes the release workflows' VERSION bumps first
+git push
+```
+
+Then run **Actions -> release-openwrt** (and/or release-esp32,
+release-flasher) as described below.
+
+Signs it went to the wrong place: `git push` prints `* [new branch]`, or
+GitHub shows a yellow "had recent pushes ... Compare & pull request"
+banner. To move a side branch (here `feat/x`) onto `main`:
+
+```sh
+git checkout main
+git pull
+git merge --ff-only feat/x      # refused? main moved: see below
+git push
+git branch -d feat/x
+git push origin --delete feat/x  # only if the branch was pushed
+```
+
+If `--ff-only` refuses, put the branch on top of `main` first, then
+repeat the merge: `git checkout feat/x && git rebase main && git checkout main`.
+
 ## Releasing a new build
 
 All three releases are manual (`workflow_dispatch`) -- shipping new

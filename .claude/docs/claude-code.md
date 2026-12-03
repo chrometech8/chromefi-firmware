@@ -10,6 +10,6 @@ Match the rigor to the decision. A change to how the router, ESP32 and Flasher t
 
 **Skills** (`.claude/skills/`): `devserver` runs and checks the router CGI scripts locally, `release-guide` works out which release workflows a change needs (advice only). Use them instead of rediscovering those steps.
 
-**Git and secrets.** The user pulls and pushes; don't push from the session. Never run a destructive git command unless explicitly asked. Never write a secret value (`ESP32_SHARED_SECRET`, `FIRMWARE_CI_INGEST_TOKEN`, Wi-Fi passwords, manager credentials) into a commit message, a doc, or any output; refer to it by name only.
+**Git and secrets.** Commit straight to `main`, never a feature branch or PR; if the checkout is on another branch, ask before moving the work to `main` (README "Pushing changes"). The user pulls and pushes; don't push from the session. Never run a destructive git command unless explicitly asked. Never write a secret value (`ESP32_SHARED_SECRET`, `FIRMWARE_CI_INGEST_TOKEN`, Wi-Fi passwords, manager credentials) into a commit message, a doc, or any output; refer to it by name only.
 
 `.claude/settings.local.json` and `.claude/docs/ticket-workflow.md` are personal and gitignored.
