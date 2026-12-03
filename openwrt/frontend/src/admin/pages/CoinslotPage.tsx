@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Badge, Button, Card, StatusDot, Text, TextField, Toast, Toggle } from '@ds'
 import { apiGet, apiJson, ApiError } from '../../api.ts'
 import { getSettings, saveSettings } from '../api.ts'
+import type { ViewKey } from '../navItems.tsx'
+import { CoinslotSetupGuide } from './CoinslotSetupGuide.tsx'
 
 type PollStatus = { coinslot_online: number }
 
@@ -15,7 +17,7 @@ function isValidPin(value: string) {
   return n >= 0 && n <= 39
 }
 
-export function CoinslotPage() {
+export function CoinslotPage({ onNavigate }: { onNavigate?: (v: ViewKey) => void }) {
   const [enabled, setEnabled] = useState(true)
   const [coinPin, setCoinPin] = useState('')
   const [relayPin, setRelayPin] = useState('')
@@ -130,6 +132,8 @@ export function CoinslotPage() {
           />
         </div>
       </Card>
+
+      <CoinslotSetupGuide online={online} coinPin={coinPin} relayPin={relayPin} onNavigate={onNavigate} />
 
       <Card>
         <Text variant="title">Hardware Pins</Text>

@@ -172,7 +172,7 @@ export function buildAlerts(d: DashboardData): Alert[] {
   if (!h.wifi_up) out.push({ tone: 'critical', title: 'WiFi is not broadcasting', detail: 'Customers can’t see the network.' })
   if (h.license === 'expired') out.push({ tone: 'critical', title: 'License expired', detail: 'Customers can’t start new sessions. Activate a license under System.' })
   if (h.coinslot_enabled && !h.coinslot_online)
-    out.push({ tone: 'warning', title: 'Coinslot not responding', detail: 'Coins can’t be accepted. Check the ESP32’s power and WiFi link.' })
+    out.push({ tone: 'warning', title: 'Coinslot not responding', detail: 'Coins can’t be accepted. New setup? Pair it on the Coinslot page. Otherwise check the ESP32’s power and WiFi link.' })
   if (h.flash_used_pct >= 80) out.push({ tone: 'warning', title: `Storage ${h.flash_used_pct}% full`, detail: 'Logs and settings may stop saving when it fills.' })
   if (h.mem_used_pct >= 85) out.push({ tone: 'warning', title: `Memory ${h.mem_used_pct}% used`, detail: 'The router may slow down or restart.' })
   const stock = d.voucher_stock.reduce((s, v) => s + v.count, 0)
