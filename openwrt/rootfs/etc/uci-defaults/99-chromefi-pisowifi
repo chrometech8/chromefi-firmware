@@ -98,6 +98,12 @@ uci set wireless.esp32mgmt.ssid='ChromeFi-ESP32-Link'
 uci set wireless.esp32mgmt.hidden='1'
 uci set wireless.esp32mgmt.encryption='psk2'
 uci set wireless.esp32mgmt.key='xb7wRxgVV66DM4ZPymsr'
+# Don't kick the ESP32 when a run of frames goes unacknowledged (hostapd's
+# disassoc_low_ack, on by default). Its link is often weak, and a dropped
+# association costs 60-90s of failed rejoins - coins wait and the coinslot
+# shows offline - where the 2s polls and frame retries would have carried
+# it through. Guest clients keep the default.
+uci set wireless.esp32mgmt.disassoc_low_ack='0'
 uci commit wireless
 # Philippine time. OpenWrt ships on UTC, which puts campaign schedules
 # (start/end dates, weekdays, hours), the dashboard's busy hours and Data
