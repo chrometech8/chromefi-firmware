@@ -14,6 +14,9 @@ import { useSession } from './useSession.ts'
 // Dashboard is up (see AdminApp), so opening one is still instant. This
 // keeps the first load to what the Dashboard needs (the Vouchers pages'
 // QR code library alone is ~50 KB).
+/** What every page may use: moving to another page (e.g. a setup step's link). */
+type PageProps = { onNavigate?: (v: ViewKey) => void }
+
 const loaders = {
   revenue: () => import('./pages/RevenuePage.tsx').then((m) => m.RevenuePage),
   transactions: () => import('./pages/TransactionsPage.tsx').then((m) => m.TransactionsPage),
@@ -29,12 +32,12 @@ const loaders = {
   'ip-binding': () => import('./pages/IpBindingPage.tsx').then((m) => m.IpBindingPage),
   nas: () => import('./pages/NasPage.tsx').then((m) => m.NasPage),
   'voucher-design': () => import('./pages/VoucherDesignPage.tsx').then((m) => m.VoucherDesignPage),
-} satisfies Partial<Record<ViewKey, () => Promise<ComponentType>>>
+} satisfies Partial<Record<ViewKey, () => Promise<ComponentType<PageProps>>>>
 type LazyView = keyof typeof loaders
 
 const lazyPages = Object.fromEntries(
   Object.entries(loaders).map(([k, load]) => [k, lazy(() => load().then((c) => ({ default: c })))]),
-) as unknown as Record<LazyView, ComponentType>
+) as unknown as Record<LazyView, ComponentType<PageProps>>
 
 function prefetchPages() {
   for (const load of Object.values(loaders)) load().catch(() => {})
@@ -44,7 +47,7 @@ function Page({ view, onNavigate }: { view: ViewKey; onNavigate: (v: ViewKey) =>
   if (view === 'dashboard') return <DashboardPage onNavigate={onNavigate} />
   if (view in lazyPages) {
     const Lazy = lazyPages[view as LazyView]
-    return <Lazy />
+    return <Lazy onNavigate={onNavigate} />
   }
   return PLANS[view] ? <PlannedPage view={view} onNavigate={onNavigate} /> : null
 }

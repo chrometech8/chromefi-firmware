@@ -8,7 +8,7 @@
 # one the physical reset button runs when held for 5+ seconds.
 #
 # keep_license (default true) carries the license activation and the ESP32
-# coinslot pairing over the reset, so the machine is back selling without a
+# coinslot pairing (secret, pins, DHCP reservation) over the reset, so the machine is back selling without a
 # site visit to re-pair the coinslot or a trip to re-enter the key. They are
 # written into a uci-defaults script inside /overlay/sysupgrade.tgz, which
 # the wipe-on-next-mount keeps and preinit unpacks on boot (the same path
@@ -56,6 +56,20 @@ if [ "$keep" = "1" ]; then
 			printf "uci set pisowifi.settings.%s='%s'\n" "$k" "$v" >> "$script"
 		done
 		echo 'uci commit pisowifi' >> "$script"
+		# The coinslot's DHCP reservation (save-settings), so the ESP32 keeps
+		# its usual address.
+		r_mac="$(uci -q get dhcp.pisowifi_esp32.mac)"
+		r_ip="$(uci -q get dhcp.pisowifi_esp32.ip)"
+		case "$r_mac$r_ip" in *[!0-9A-Fa-f:.]*) r_mac="" ;; esac
+		if [ -n "$r_mac" ] && [ -n "$r_ip" ]; then
+			{
+				echo 'uci set dhcp.pisowifi_esp32=host'
+				echo 'uci set dhcp.pisowifi_esp32.name=pisowifi-esp32'
+				printf "uci set dhcp.pisowifi_esp32.mac='%s'\n" "$r_mac"
+				printf "uci set dhcp.pisowifi_esp32.ip='%s'\n" "$r_ip"
+				echo 'uci commit dhcp'
+			} >> "$script"
+		fi
 		# Only the file: directory entries would carry this umask onto the
 		# real /etc when preinit unpacks the archive at /.
 		tar czf "$archive" -C "$stage" etc/uci-defaults/zz-chromefi-restore
