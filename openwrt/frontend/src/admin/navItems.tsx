@@ -8,7 +8,6 @@ export const VIEW_KEYS = [
   'time-records',
   'data-usage',
   'transactions',
-  'invoices',
   'rates',
   'coinslot',
   'nas',
@@ -107,13 +106,6 @@ export const navItems: NavItem[] = [
     sublabel: 'Payment history',
     group: 'Main',
     icon: <Icon d={['M6 3h12v18l-3-2-3 2-3-2-3 2z', 'M9 8h6', 'M9 12h6', 'M9 16h3']} />,
-  },
-  {
-    key: 'invoices',
-    label: 'Invoices',
-    sublabel: 'Billing documents',
-    group: 'Main',
-    icon: <Icon d={['M7 3h7l5 5v13H7z', 'M14 3v5h5', 'M10 13h6', 'M10 17h6']} />,
   },
   {
     key: 'rates',

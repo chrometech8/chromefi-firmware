@@ -12,11 +12,6 @@ type Plan = {
 // Pages on the review branch whose backend doesn't exist yet. Each states
 // plainly what it will do, so nothing here is mistaken for live data.
 export const PLANS: Partial<Record<ViewKey, Plan>> = {
-  invoices: {
-    title: 'Invoices',
-    summary: 'Billing documents, for owners who bill locations or customers on a schedule.',
-    planned: ['Create and send invoices', 'Pending, paid and overdue totals', 'Payment reminders'],
-  },
   wallet: {
     title: 'Wallet',
     summary: 'Your ChromeFi account balance, for cloud services and fees.',
