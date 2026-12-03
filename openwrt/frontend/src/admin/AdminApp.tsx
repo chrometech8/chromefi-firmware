@@ -1,56 +1,50 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
+import { Spinner } from '@ds'
 import { applyAdminTheme, getTheme } from '../themes.ts'
 import { getSettings } from './api.ts'
 import { AppShell } from './AppShell.tsx'
 import { LoginView } from './LoginView.tsx'
 import type { ViewKey } from './navItems.tsx'
-import { CampaignsPage } from './pages/CampaignsPage.tsx'
-import { CoinslotPage } from './pages/CoinslotPage.tsx'
 import { DashboardPage } from './pages/DashboardPage.tsx'
-import { DataUsagePage } from './pages/DataUsagePage.tsx'
-import { IpBindingPage } from './pages/IpBindingPage.tsx'
 import { PLANS, PlannedPage } from './pages/PlannedPage.tsx'
-import { RatesPage } from './pages/RatesPage.tsx'
-import { RevenuePage } from './pages/RevenuePage.tsx'
-import { SessionsPage } from './pages/SessionsPage.tsx'
-import { SettingsPage } from './pages/SettingsPage.tsx'
-import { SystemPage } from './pages/SystemPage.tsx'
-import { TransactionsPage } from './pages/TransactionsPage.tsx'
-import { VoucherDesignPage } from './pages/VoucherDesignPage.tsx'
-import { VouchersPage } from './pages/VouchersPage.tsx'
 import { useSession } from './useSession.ts'
 
+// The Dashboard opens first, so it ships with the app. Every other page
+// is its own file, fetched when first opened - and prefetched once the
+// Dashboard is up (see AdminApp), so opening one is still instant. This
+// keeps the first load to what the Dashboard needs (the Vouchers pages'
+// QR code library alone is ~50 KB).
+const loaders = {
+  revenue: () => import('./pages/RevenuePage.tsx').then((m) => m.RevenuePage),
+  transactions: () => import('./pages/TransactionsPage.tsx').then((m) => m.TransactionsPage),
+  sessions: () => import('./pages/SessionsPage.tsx').then((m) => m.SessionsPage),
+  vouchers: () => import('./pages/VouchersPage.tsx').then((m) => m.VouchersPage),
+  rates: () => import('./pages/RatesPage.tsx').then((m) => m.RatesPage),
+  settings: () => import('./pages/SettingsPage.tsx').then((m) => m.SettingsPage),
+  coinslot: () => import('./pages/CoinslotPage.tsx').then((m) => m.CoinslotPage),
+  system: () => import('./pages/SystemPage.tsx').then((m) => m.SystemPage),
+  'data-usage': () => import('./pages/DataUsagePage.tsx').then((m) => m.DataUsagePage),
+  campaigns: () => import('./pages/CampaignsPage.tsx').then((m) => m.CampaignsPage),
+  'ip-binding': () => import('./pages/IpBindingPage.tsx').then((m) => m.IpBindingPage),
+  'voucher-design': () => import('./pages/VoucherDesignPage.tsx').then((m) => m.VoucherDesignPage),
+} satisfies Partial<Record<ViewKey, () => Promise<ComponentType>>>
+type LazyView = keyof typeof loaders
+
+const lazyPages = Object.fromEntries(
+  Object.entries(loaders).map(([k, load]) => [k, lazy(() => load().then((c) => ({ default: c })))]),
+) as unknown as Record<LazyView, ComponentType>
+
+function prefetchPages() {
+  for (const load of Object.values(loaders)) load().catch(() => {})
+}
+
 function Page({ view, onNavigate }: { view: ViewKey; onNavigate: (v: ViewKey) => void }) {
-  switch (view) {
-    case 'dashboard':
-      return <DashboardPage onNavigate={onNavigate} />
-    case 'revenue':
-      return <RevenuePage />
-    case 'transactions':
-      return <TransactionsPage />
-    case 'sessions':
-      return <SessionsPage />
-    case 'vouchers':
-      return <VouchersPage />
-    case 'rates':
-      return <RatesPage />
-    case 'settings':
-      return <SettingsPage />
-    case 'coinslot':
-      return <CoinslotPage />
-    case 'system':
-      return <SystemPage />
-    case 'data-usage':
-      return <DataUsagePage />
-    case 'campaigns':
-      return <CampaignsPage />
-    case 'ip-binding':
-      return <IpBindingPage />
-    case 'voucher-design':
-      return <VoucherDesignPage />
-    default:
-      return PLANS[view] ? <PlannedPage view={view} onNavigate={onNavigate} /> : null
+  if (view === 'dashboard') return <DashboardPage onNavigate={onNavigate} />
+  if (view in lazyPages) {
+    const Lazy = lazyPages[view as LazyView]
+    return <Lazy />
   }
+  return PLANS[view] ? <PlannedPage view={view} onNavigate={onNavigate} /> : null
 }
 
 export function AdminApp() {
@@ -62,6 +56,11 @@ export function AdminApp() {
     getSettings()
       .then((s) => applyAdminTheme(getTheme(s.theme)))
       .catch(() => {})
+    // Fetch the other pages' code in the background once this one is up.
+    const idle = (cb: () => void) =>
+      typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(cb, { timeout: 5000 }) : setTimeout(cb, 2500)
+    const t = window.setTimeout(() => idle(prefetchPages), 1500)
+    return () => window.clearTimeout(t)
   }, [state])
 
   if (state === 'checking') return null
@@ -69,7 +68,9 @@ export function AdminApp() {
 
   return (
     <AppShell view={view} onNavigate={setView} onLogout={logout}>
-      <Page key={view} view={view} onNavigate={setView} />
+      <Suspense fallback={<Spinner fullPage />}>
+        <Page key={view} view={view} onNavigate={setView} />
+      </Suspense>
     </AppShell>
   )
 }

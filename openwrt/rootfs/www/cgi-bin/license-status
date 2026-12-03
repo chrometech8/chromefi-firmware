@@ -5,24 +5,33 @@
 # suspend/expiry made on the server shows up here the moment the admin
 # loads this page, instead of waiting for the next periodic cron check
 # (license-check.sh, every 6h) to notice it.
+#
+# At most once every 5 minutes though (or with ?refresh=1): the check is a
+# round trip to the internet (about a second, up to 5 when the server is
+# slow) plus a flash write, and the System page shouldn't pay that on
+# every visit.
 
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
 
-license_remote_check 5
+cfg_read _ls_checked license_last_checked_at
+case "$_ls_checked" in ''|*[!0-9]*) _ls_checked=0 ;; esac
+if [ "$(qs_get refresh)" = "1" ] || [ $(( $(now) - _ls_checked )) -ge 300 ]; then
+	license_remote_check 5
+fi
 
 state="$(license_state)"
 seconds_left="$(license_seconds_left)"
 device_mac="$(get_device_mac)"
 
-license_key="$(uci -q get pisowifi.settings.license_key)"
+cfg_read license_key license_key
 masked_key=""
 if [ -n "$license_key" ]; then
 	last4="$(echo "$license_key" | sed 's/.*\(....\)$/\1/')"
 	masked_key="••••$last4"
 fi
 
-last_checked="$(uci -q get pisowifi.settings.license_last_checked_at)"
+cfg_read last_checked license_last_checked_at
 if [ -n "$last_checked" ]; then
 	last_checked_json="$last_checked"
 else

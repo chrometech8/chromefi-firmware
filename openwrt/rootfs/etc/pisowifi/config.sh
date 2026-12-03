@@ -621,6 +621,18 @@ vip_sweep() {
 	done
 }
 
+# 0/1: is any WiFi access point up? Reads /sys (no helper program): "iw
+# dev" takes ~220 ms on this CPU, a big share of a dashboard refresh.
+wifi_ap_up() {
+	for _wa in /sys/class/net/*/phy80211; do
+		[ -e "$_wa" ] || continue
+		_wa_st=""
+		read -r _wa_st < "${_wa%/phy80211}/operstate" 2>/dev/null
+		case "$_wa_st" in up | unknown) echo 1; return ;; esac
+	done
+	echo 0
+}
+
 # A paused session is forfeited (simply dropped, nothing left to resume)
 # if nobody taps Resume within this many seconds of pausing.
 PAUSE_MAX_SECS=$(( 30 * 86400 ))
@@ -758,11 +770,11 @@ mac_for_ip() {
 }
 
 resolve_wan_iface() {
-	w="$(uci -q get pisowifi.settings.wan_ifname_override)"
+	w="$_s_wan_ifname_override"
 	[ -z "$w" ] && w="$(uci -q get network.wan.device)"
 	[ -z "$w" ] && w="$(ip route show default | awk '{print $5; exit}')"
 	echo "$w"
 }
 
-LAN_IFACE="$(uci -q get pisowifi.settings.lan_ifname_override)"
-[ -z "$LAN_IFACE" ] && LAN_IFACE="br-lan"
+# From the settings cache, not a uci call: this runs on every request.
+LAN_IFACE="${_s_lan_ifname_override:-br-lan}"

@@ -6,13 +6,20 @@
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
 
-uptime_secs="$(awk '{print int($1)}' /proc/uptime 2>/dev/null)"
+# Shell builtins for /proc and /sys wherever possible: each helper program
+# costs ~10-20 ms on this CPU.
+read -r uptime_secs _ < /proc/uptime
+uptime_secs="${uptime_secs%%.*}"
 [ -z "$uptime_secs" ] && uptime_secs=0
 
-mem_total_kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)"
-mem_avail_kb="$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)"
-[ -z "$mem_total_kb" ] && mem_total_kb=0
-[ -z "$mem_avail_kb" ] && mem_avail_kb=0
+mem_total_kb=0
+mem_avail_kb=0
+while read -r k v _; do
+	case "$k" in
+		MemTotal:) mem_total_kb="$v" ;;
+		MemAvailable:) mem_avail_kb="$v"; break ;;
+	esac
+done < /proc/meminfo
 mem_used_pct=0
 [ "$mem_total_kb" -gt 0 ] && mem_used_pct=$(( (mem_total_kb - mem_avail_kb) * 100 / mem_total_kb ))
 mem_avail_mb=$(( mem_avail_kb / 1024 ))
@@ -20,9 +27,11 @@ mem_avail_mb=$(( mem_avail_kb / 1024 ))
 zram_total_mb=0
 zram_used_mb=0
 if [ -f /sys/block/zram0/disksize ]; then
-	zram_total_mb=$(( $(cat /sys/block/zram0/disksize) / 1048576 ))
+	read -r zram_size < /sys/block/zram0/disksize
+	zram_total_mb=$(( ${zram_size:-0} / 1048576 ))
 	if [ -f /sys/block/zram0/mm_stat ]; then
-		zram_used_mb=$(( $(awk '{print $1}' /sys/block/zram0/mm_stat) / 1048576 ))
+		read -r zram_orig _ < /sys/block/zram0/mm_stat
+		zram_used_mb=$(( ${zram_orig:-0} / 1048576 ))
 	fi
 fi
 zram_used_pct=0
@@ -30,19 +39,20 @@ zram_used_pct=0
 
 flash_used_mb=0
 flash_total_mb=0
-df_line="$(df /overlay 2>/dev/null | awk 'NR==2')"
-[ -z "$df_line" ] && df_line="$(df / 2>/dev/null | awk 'NR==2')"
-if [ -n "$df_line" ]; then
-	flash_used_mb=$(( $(echo "$df_line" | awk '{print $3}') / 1024 ))
-	flash_total_mb=$(( $(echo "$df_line" | awk '{print $2}') / 1024 ))
-fi
+set -- $({ df /overlay 2>/dev/null || df / 2>/dev/null; } | awk 'NR == 2 { print int($3 / 1024), int($2 / 1024); exit }')
+flash_used_mb="${1:-0}"
+flash_total_mb="${2:-0}"
 
-cpu_load="$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
+read -r cpu_load _ < /proc/loadavg
 [ -z "$cpu_load" ] && cpu_load="0.00"
 
+# WiFi interfaces from /sys ("iw dev" alone takes ~220 ms here), then one
+# station dump each.
 wifi_clients=0
-for ifc in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
-	n="$(iw dev "$ifc" station dump 2>/dev/null | grep -c '^Station')"
+for d in /sys/class/net/*/phy80211; do
+	[ -e "$d" ] || continue
+	ifc="${d%/phy80211}"
+	n="$(iw dev "${ifc##*/}" station dump 2>/dev/null | grep -c '^Station')"
 	wifi_clients=$(( wifi_clients + n ))
 done
 
@@ -53,7 +63,8 @@ ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wa
 # its own VERSION file -- traceable back to exactly which chromefi-firmware
 # CI build is actually running on this unit. See cgi-bin/
 # check-firmware-update for the "is a newer one published" check.
-chromefi_version="$(cat /etc/chromefi-version 2>/dev/null)"
+chromefi_version=""
+[ -r /etc/chromefi-version ] && read -r chromefi_version < /etc/chromefi-version
 [ -z "$chromefi_version" ] && chromefi_version="unknown"
 
 json_header

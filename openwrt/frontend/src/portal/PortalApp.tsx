@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { Button, Modal, ProgressBar, Spinner, Text, TextField, Toast } from '@ds'
+// Straight from the component files, not the @ds barrel: the barrel also
+// re-exports the admin-only Tooltip/Popover, which then ship to every
+// customer phone (~70 KB) even though the portal never uses them.
+import { Button } from '../components/Button.tsx'
+import { Modal } from '../components/Modal.tsx'
+import { ProgressBar } from '../components/ProgressBar.tsx'
+import { Spinner } from '../components/Spinner.tsx'
+import { Text } from '../components/Text.tsx'
+import { TextField } from '../components/TextField.tsx'
+import { Toast } from '../components/Toast.tsx'
 import defaultBgImage from '../assets/chromefi-bg.jpg'
 import coinslotLoadingGif from '../assets/coinslot-loading.gif'
 import countdownAlarmMp3 from '../assets/countdown-alarm.mp3'
@@ -37,15 +46,21 @@ import {
 // error boundary unmounts the ENTIRE page (blank screen), so every play call
 // in this file funnels through tryPlayAudio below rather than relying on
 // `.catch()` alone.
-function createAudio(src: string, { loop = false, volume = 1 }: { loop?: boolean; volume?: number } = {}) {
+function createAudio(
+  src: string,
+  { loop = false, volume = 1, preload = 'auto' }: { loop?: boolean; volume?: number; preload?: 'auto' | 'none' } = {},
+) {
   try {
-    const audio = new Audio(src)
+    const audio = new Audio()
+    // 'auto' starts fetching/buffering immediately rather than waiting for
+    // the first play() call - lets a caller construct this well ahead of
+    // when it actually needs to play. 'none' fetches nothing until play()
+    // or load() (see the landing-music preload below). Set before src, or
+    // the browser may already have started the download.
+    audio.preload = preload
+    audio.src = src
     audio.loop = loop
     audio.volume = volume
-    // Starts fetching/buffering immediately rather than waiting for the
-    // first play() call - lets a caller construct this well ahead of when
-    // it actually needs to play (see the landing-music preload below).
-    audio.preload = 'auto'
     return audio
   } catch {
     return undefined
@@ -309,7 +324,11 @@ export function PortalApp() {
     tryPlayAudio(chime)
   }
   useEffect(() => {
-    const landing = createAudio(landingMusicMp3, { loop: true, volume: 0.45 })
+    // Not downloaded yet: the track is ~700 KB, more than the page's own
+    // scripts, and browsers won't play it before the first tap anyway. It
+    // starts loading once the page is up (preload effect below), or right
+    // away if the customer taps first (play() streams it).
+    const landing = createAudio(landingMusicMp3, { loop: true, volume: 0.45, preload: 'none' })
     if (landing) landing.muted = musicMuted
     landingAudioRef.current = landing
     // The countdown alarm is only needed after Insert Coins, so it waits
@@ -327,10 +346,22 @@ export function PortalApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Preloads the countdown alarm a few seconds after the first status
-  // arrives - by the time anyone taps Insert Coins it is ready, but it no
-  // longer slows the page's first load.
+  // Preloads the landing music (unless muted), the countdown alarm and the
+  // coin chime once the page is up - after the first status - so they no
+  // longer slow the page's first load but are ready by the time they play.
   const pageUp = !!status
+  useEffect(() => {
+    if (!pageUp) return
+    const music = setTimeout(() => {
+      const landing = landingAudioRef.current
+      // Only if nothing has started it already: load() would restart it.
+      if (landing && !landing.muted && landing.paused && landing.readyState === 0) {
+        landing.preload = 'auto'
+        landing.load()
+      }
+    }, 1500)
+    return () => clearTimeout(music)
+  }, [pageUp])
   useEffect(() => {
     if (!pageUp || (alarmAudioRef.current && coinSoundRef.current)) return
     const t = setTimeout(() => {
@@ -407,7 +438,8 @@ export function PortalApp() {
         // Nothing should be playing right now - still worth a silent,
         // instantly-paused play() so later non-gesture play() calls
         // elsewhere on this page are no longer blocked either.
-        const silent = createAudio(landingMusicMp3, { volume: 0 })
+        // Any short file does; the 22 KB chime, not the ~700 KB music.
+        const silent = createAudio(insertCoinsMp3, { volume: 0 })
         if (silent) {
           const result = silent.play()
           if (result && typeof result.then === 'function') result.then(() => silent.pause()).catch(() => {})

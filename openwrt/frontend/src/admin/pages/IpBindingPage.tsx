@@ -339,14 +339,7 @@ export function IpBindingPage() {
     }
   }
 
-  if (!list) {
-    return (
-      <div className="flex flex-col gap-6">
-        <Text variant="display">IP Binding</Text>
-        <Card>{loadError ? <Text variant="body">Couldn’t load devices - check the router is reachable.</Text> : <Spinner />}</Card>
-      </div>
-    )
-  }
+  if (!list) return loadError ? <Text variant="body">Couldn’t load devices. Check the router is reachable.</Text> : <Spinner fullPage />
 
   const deviceColumns: TableColumn<DeviceRule>[] = [
     {

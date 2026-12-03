@@ -2,7 +2,6 @@ import { createContext, type ReactNode, type RefObject, useContext, useEffect, u
 import { createPortal } from 'react-dom'
 import { cx } from '../design-system/cx.ts'
 import { useRefusalAnimation } from '../design-system/useRefusalAnimation.ts'
-import { Tooltip } from './Tooltip.tsx'
 
 export const MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', '3xl', 'full'] as const
 export const MODAL_PADDINGS = ['md', 'none'] as const
@@ -247,21 +246,23 @@ export function Modal({
               {title}
             </h2>
           )}
-          <Tooltip content="Close">
-            <button
-              type="button"
-              onClick={() => requestClose('x')}
-              aria-label="Close modal"
-              className={cx(
-                'flex size-[2.75rem] shrink-0 cursor-pointer items-center justify-center rounded-full text-text transition-colors sm:size-[2.25rem]',
-                'hover:bg-code-bg hover:text-text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-              )}
-            >
-              <svg className="size-[1.25rem]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </Tooltip>
+          {/* A native title, not <Tooltip>: the tooltip library (Radix +
+              floating-ui, ~80 KB) would otherwise ship to the customer portal
+              just for this one hint. */}
+          <button
+            type="button"
+            onClick={() => requestClose('x')}
+            aria-label="Close modal"
+            title="Close"
+            className={cx(
+              'flex size-[2.75rem] shrink-0 cursor-pointer items-center justify-center rounded-full text-text transition-colors sm:size-[2.25rem]',
+              'hover:bg-code-bg hover:text-text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+            )}
+          >
+            <svg className="size-[1.25rem]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
         </div>
 
         {/* Mounted for the dialog's whole life and left empty when there's nothing to say: assistive
