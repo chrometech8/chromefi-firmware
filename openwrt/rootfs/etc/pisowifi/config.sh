@@ -331,8 +331,22 @@ clock_from_manager() {
 # 0 while there is an internet connection: an IPv4 default route through
 # any interface (see wan_iface), or netifd's "wan" up.
 wan_is_up() {
-	ip -4 route show default 2>/dev/null | grep -q . && return 0
+	# The IPv4 default route, read straight from the kernel's table (the
+	# same one `ip -4 route show default` lists): every portal poll asks.
+	while read -r _wu_if _wu_dst _wu_rest; do
+		[ "$_wu_dst" = "00000000" ] && return 0
+	done < /proc/net/route
 	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true'
+}
+
+# mac_lower <mac>: sets $mac to it in lowercase. Every portal poll looks
+# its client up several times, and the address mac_for_ip gives is already
+# lowercase: only an uppercase one costs a tr.
+mac_lower() {
+	case "$1" in
+		*[A-F]*) mac="$(echo "$1" | tr 'A-Z' 'a-z')" ;;
+		*) mac="$1" ;;
+	esac
 }
 
 # Extends (or starts) the relay-active window - called when a customer
@@ -545,7 +559,24 @@ apply_tier() {
 _vspeed_file() {
 	# Same name as the session file, without needing cgi-common.sh's
 	# sanitize_mac (gen-nft.sh sources only this file).
-	echo "$VSPEED_DIR/$(echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:' | tr ':' '-')"
+	echo "$VSPEED_DIR/$(mac_file_name "$1")"
+}
+
+# mac_file_name <mac>: the per-client file name for a MAC address,
+# "aa-bb-cc-dd-ee-ff" (sessions, voucher speeds). A plain lowercase MAC -
+# what mac_for_ip gives - is converted in the shell itself; anything else
+# goes through tr as before.
+mac_file_name() {
+	case "$1" in
+		*[!a-f0-9:]*) echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:' | tr ':' '-' ;;
+		*)
+			_mf="$1"
+			while :; do
+				case "$_mf" in *:*) _mf="${_mf%%:*}-${_mf#*:}" ;; *) break ;; esac
+			done
+			echo "$_mf"
+			;;
+	esac
 }
 
 # The Mbps cap of the speed voucher a device redeemed, or 0 if it has none
@@ -664,7 +695,9 @@ commit_pending_coins() {
 
 # 0/1 - whether a MAC is on the admin's block list.
 is_blocked() {
-	mac="$(echo "$1" | tr 'A-Z' 'a-z')"
+	mac_lower "$1"
+	# Usually nobody is blocked: no grep to start then.
+	[ -s "$BLOCKED_FILE" ] || return 1
 	grep -qxF "$mac" "$BLOCKED_FILE" 2>/dev/null
 }
 
@@ -895,7 +928,9 @@ prune_paused_sessions() {
 # "0 0 0" if it has no (unexpired) paused record. Purely read-only - never
 # rewrites PAUSED_SESSIONS_FILE (see prune_paused_sessions' comment).
 paused_read() {
-	mac="$(echo "$1" | tr 'A-Z' 'a-z')"
+	mac_lower "$1"
+	# Usually no session is paused: no awk to start then.
+	[ -s "$PAUSED_SESSIONS_FILE" ] || { echo "0 0 0"; return; }
 	awk -v m="$mac" -v now="$(now)" -v max="$PAUSE_MAX_SECS" '
 		$1 == m && (now - $4) <= max { print $2, $3, $4; found = 1 }
 		END { if (!found) print "0 0 0" }
@@ -978,7 +1013,22 @@ resume_session() {
 # Resolve a client IP to its MAC via the kernel neighbour table.
 mac_for_ip() {
 	ip="$1"
-	mac="$(ip neigh show dev "$LAN_IFACE" 2>/dev/null | awk -v ip="$ip" '$1==ip && $0 ~ /lladdr/ {for(i=1;i<=NF;i++) if($i=="lladdr") print $(i+1)}')"
+	mac=""
+	case "$ip" in
+		127.*|::1|'') echo ""; return ;; # the router itself: no neighbour, no ping
+		*.*)
+			# IPv4 - every portal client: the kernel's ARP table, read in the
+			# shell itself (every portal poll starts here). Flags 0x0 is an
+			# entry still unresolved.
+			while read -r _mi_ip _mi_hw _mi_flags _mi_mac _mi_mask _mi_dev; do
+				if [ "$_mi_ip" = "$ip" ] && [ "$_mi_dev" = "$LAN_IFACE" ] && [ "$_mi_flags" != "0x0" ]; then
+					mac="$_mi_mac"
+					break
+				fi
+			done < /proc/net/arp
+			;;
+	esac
+	[ -z "$mac" ] && mac="$(ip neigh show dev "$LAN_IFACE" 2>/dev/null | awk -v ip="$ip" '$1==ip && $0 ~ /lladdr/ {for(i=1;i<=NF;i++) if($i=="lladdr") print $(i+1)}')"
 	if [ -z "$mac" ]; then
 		# A client that's gone idle (tab closed, screen locked, WiFi
 		# power-save) can fall out of the neighbour table entirely, making

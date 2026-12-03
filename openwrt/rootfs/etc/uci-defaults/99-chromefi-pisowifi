@@ -52,6 +52,15 @@ uci commit dhcp
 # well here) for ANY unmatched path is what makes every OS reliably
 # recognize this as a captive portal and prompt automatically instead.
 uci set uhttpd.main.error_page='/index.html'
+# How many CGI scripts uhttpd runs at once (stock: 3). Every open portal
+# page polls cgi-bin/status every few seconds; past this many at once
+# uhttpd parks the rest, and under steady load a parked request can wait
+# until the load stops - with 3, the portal froze for 30-40 s with 30
+# phones on it. With 10 (and the lighter status script), 30 phones polling
+# every 4 s each got an answer within a second, and the router kept about
+# 9 MB of its 64 MB free. Much higher costs memory a 64 MB router doesn't
+# have: 30 at once left under 9 MB, near where the kernel starts killing.
+uci set uhttpd.main.max_requests='10'
 uci commit uhttpd
 
 # Two WiFi networks on the first (2.4GHz - the ESP32 has no 5GHz radio)

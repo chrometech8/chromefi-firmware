@@ -7,6 +7,20 @@ json_header
 
 mac="$(mac_for_ip "$REMOTE_ADDR")"
 now_ts="$(now)"
+
+# Every open portal page asks this every few seconds, so it's the router's
+# busiest script: what it needs is read straight from the files here,
+# against now_ts, rather than through helpers that each start a subshell.
+relay_active=0
+relay_remaining=0
+if [ -f "$RELAY_ACTIVE_FILE" ]; then
+	read -r relay_expiry < "$RELAY_ACTIVE_FILE"
+	case "$relay_expiry" in ''|*[!0-9]*) relay_expiry=0 ;; esac
+	if [ "$relay_expiry" -gt "$now_ts" ]; then
+		relay_active=1
+		relay_remaining=$(( relay_expiry - now_ts ))
+	fi
+fi
 remaining=0
 pending=0
 coinslot_busy=0
@@ -17,7 +31,7 @@ paused_remaining=0
 
 if [ -n "$mac" ]; then
 	is_blocked "$mac" && blocked=1
-	session_file="$SESSIONS_DIR/$(sanitize_mac "$mac" | tr ':' '-')"
+	session_file="$SESSIONS_DIR/$(mac_file_name "$mac")"
 	if [ -f "$session_file" ]; then
 		read -r expiry total_pesos < "$session_file"
 		remaining=$(( expiry - now_ts ))
@@ -37,7 +51,7 @@ if [ -n "$mac" ]; then
 		if [ "$pending_expiry" -gt "$now_ts" ]; then
 			if [ "$pending_mac" = "$mac" ]; then
 				pending=1
-			elif [ "$(relay_is_active)" = "1" ]; then
+			elif [ "$relay_active" = "1" ]; then
 				# Someone else is ACTUALLY mid-payment right now (the relay
 				# is really energized for them), not just a claim that
 				# exists because their browser merely loaded this page at
@@ -58,8 +72,10 @@ fi
 # moved it there yet - see esp32_mark_seen's own comment for why that
 # used to make a perfectly healthy, polling ESP32 show as offline).
 coinslot_online=0
-if [ "$COINSLOT_ENABLED" = "1" ]; then
-	[ "$(esp32_seen_recently)" = "1" ] && coinslot_online=1
+if [ "$COINSLOT_ENABLED" = "1" ] && [ -f "$ESP32_LAST_SEEN_FILE" ]; then
+	read -r esp32_last < "$ESP32_LAST_SEEN_FILE"
+	case "$esp32_last" in ''|*[!0-9]*) esp32_last=0 ;; esac
+	[ $(( now_ts - esp32_last )) -le 10 ] && coinslot_online=1
 fi
 
 internet_online=0
@@ -81,11 +97,16 @@ portal_bg=0
 
 # session_pesos: what this session has paid so far, for the "₱10 package" label.
 session_pesos=0
-[ "$remaining" -gt 0 ] && session_pesos="$(echo "${total_pesos:-0}" | tr -cd '0-9')"
+if [ "$remaining" -gt 0 ]; then
+	case "${total_pesos:-0}" in
+		*[!0-9]*) session_pesos="$(echo "$total_pesos" | tr -cd '0-9')" ;;
+		*) session_pesos="${total_pesos:-0}" ;;
+	esac
+fi
 [ -n "$session_pesos" ] || session_pesos=0
 # pause_enabled: whether the portal offers Pause (System page switch).
 pause_enabled=1
 pause_allowed || pause_enabled=0
 printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s,"session_pesos":%s,"pause_enabled":%s}\n' \
-	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$(relay_is_active)" "$(relay_remaining_secs)" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}" \
+	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$relay_active" "$relay_remaining" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}" \
 	"$session_pesos" "$pause_enabled"

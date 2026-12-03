@@ -31,7 +31,10 @@ json_header() {
 }
 
 sanitize_mac() {
-	echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:'
+	case "$1" in
+		*[!a-f0-9:]*) echo "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-f0-9:' ;;
+		*) echo "$1" ;; # already clean (what mac_for_ip gives): no tr
+	esac
 }
 
 # 0 (true) if a shared secret is too weak to protect the coin endpoints:
