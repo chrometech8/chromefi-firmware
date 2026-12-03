@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs once on first boot, and again after each firmware update (see
+# 99-chromefi-pisowifi's header for how uci-defaults work). Schedules the
+# ChromeFi Manager heartbeat (status report + "Update now") every 2
+# minutes, idempotently, the same way 99-chromefi-license-cron does.
+
+CRON_LINE="*/2 * * * * /etc/pisowifi/heartbeat.sh"
+CRONTAB_FILE="/etc/crontabs/root"
+
+mkdir -p /etc/crontabs
+touch "$CRONTAB_FILE"
+
+if ! grep -qF "/etc/pisowifi/heartbeat.sh" "$CRONTAB_FILE"; then
+	echo "$CRON_LINE" >> "$CRONTAB_FILE"
+fi
+
+[ -x /etc/pisowifi/heartbeat.sh ] || chmod +x /etc/pisowifi/heartbeat.sh 2>/dev/null
+
+/etc/init.d/cron enable
+/etc/init.d/cron restart
+
+exit 0

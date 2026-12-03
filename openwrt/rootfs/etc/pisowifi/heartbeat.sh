@@ -1,0 +1,90 @@
+#!/bin/sh
+# Every 2 minutes from cron (/etc/uci-defaults/99-chromefi-heartbeat-cron):
+# tells ChromeFi Manager this router is alive, with a short status report
+# (device-status.sh: uptime, load, memory, WAN, clients...), and carries
+# out what the manager asks back. Today that's only "update to the latest
+# firmware", sent when the owner or an admin presses "Update now".
+#
+# Only for an activated router: its license key + MAC pair is what
+# authenticates it, the same as license-check.sh. The update runs the
+# admin page's own path (firmware-update.sh), which downloads the image
+# from the fixed FIRMWARE_UPDATE_CHECK_URL; the manager's answer only says
+# "update", never where from.
+#
+#   heartbeat.sh          cron: waits a per-router offset first
+#   heartbeat.sh --now    send right away (testing)
+
+. /etc/pisowifi/cgi-common.sh
+. /etc/pisowifi/device-status.sh
+. /etc/pisowifi/firmware-update.sh
+# cgi-common.sh pins the clock for one CGI request; this script can sleep
+# first, so read the real time (the coinslot check compares against it).
+NOW_PINNED=""
+
+# Kept in DATA_DIR, which survives a firmware update (sysupgrade.conf).
+HEARTBEAT_ERROR_FILE="$DATA_DIR/heartbeat_update_error"
+HEARTBEAT_FLASHED_FILE="$DATA_DIR/heartbeat_update_flashed"
+
+cfg_read license_key license_key
+[ -z "$license_key" ] && exit 0
+command -v curl >/dev/null 2>&1 || exit 0
+command -v jsonfilter >/dev/null 2>&1 || exit 0
+
+device_mac="$(get_device_mac)"
+
+# Spread the fleet over the 2-minute window instead of every router
+# calling at the same second: a fixed 0-59 s offset from this router's MAC.
+if [ "$1" != "--now" ]; then
+	_hb_octet="${device_mac##*:}"
+	case "$_hb_octet" in [0-9A-F][0-9A-F]) sleep $(( $(printf '%d' "0x$_hb_octet") % 60 )) ;; esac
+fi
+
+# One at a time: a firmware download can outlast the cron interval.
+exec 9>"$STATE_DIR/heartbeat.lock"
+flock -n 9 || exit 0
+
+ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || exit 0
+
+# heartbeat_post: sends the heartbeat; prints the firmware version the
+# manager wants this router on now, or nothing. Fails on no answer.
+heartbeat_post() {
+	_hb_err=""
+	[ -f "$HEARTBEAT_ERROR_FILE" ] && read -r _hb_err < "$HEARTBEAT_ERROR_FILE"
+	_hb_err="$(printf '%s' "$_hb_err" | tr -cd 'A-Za-z0-9 ._,:;()/+-' | cut -c1-200)"
+	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"}"
+	_hb_resp="$(curl -sf -m 15 -X POST -H 'Content-Type: application/json' -d "$_hb_body" \
+		"${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
+	# Delivered: the manager has the error now.
+	[ -n "$_hb_err" ] && rm -f "$HEARTBEAT_ERROR_FILE"
+	printf '%s' "$_hb_resp" | jsonfilter -e '@.update.version' 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
+}
+
+target="$(heartbeat_post)" || exit 0
+[ -z "$target" ] && exit 0
+
+current="$(get_firmware_version)"
+logger -t chromefi-heartbeat "ChromeFi Manager asked for a firmware update to v$target (running v$current)"
+
+# A flash that "worked" but booted back into the old firmware must not be
+# repeated by itself: report it instead. The manager doesn't re-send an
+# update on its own either; this guards against a fresh request looping a
+# router that can't take this image.
+flashed=""
+[ -f "$HEARTBEAT_FLASHED_FILE" ] && read -r flashed < "$HEARTBEAT_FLASHED_FILE"
+if [ "$flashed" = "$target" ]; then
+	echo "already flashed v$target once and it is still on v$current; update it from the router admin page" \
+		> "$HEARTBEAT_ERROR_FILE"
+	heartbeat_post >/dev/null
+	exit 0
+fi
+
+if ! fw_update_download; then
+	logger -t chromefi-heartbeat "update failed: $FW_UPDATE_ERROR"
+	echo "$FW_UPDATE_ERROR" > "$HEARTBEAT_ERROR_FILE"
+	heartbeat_post >/dev/null
+	exit 0
+fi
+
+echo "$FW_UPDATE_VERSION" > "$HEARTBEAT_FLASHED_FILE"
+logger -t chromefi-heartbeat "flashing v$FW_UPDATE_VERSION"
+fw_update_flash
