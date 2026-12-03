@@ -548,7 +548,8 @@ function CampaignCard({
 export function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null)
   const [rates, setRates] = useState<Rate[]>([])
-  const [loadError, setLoadError] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reload, setReload] = useState(0)
   const [editing, setEditing] = useState<Draft | null>(null)
   const [deleting, setDeleting] = useState<Campaign | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
@@ -559,9 +560,9 @@ export function CampaignsPage() {
       getCampaigns()
         .then((d) => {
           setCampaigns(d.campaigns)
-          setLoadError(false)
+          setLoadError(null)
         })
-        .catch(() => setLoadError(true))
+        .catch((err) => setLoadError(err instanceof ApiError ? err.message : 'the router didn’t answer'))
     load()
     getRates()
       .then((d) => setRates(d.rates.slice().sort((a, b) => a.amount - b.amount)))
@@ -569,7 +570,7 @@ export function CampaignsPage() {
     // "Running now" changes as the clock passes a campaign's hours.
     const timer = setInterval(load, 60_000)
     return () => clearInterval(timer)
-  }, [])
+  }, [reload])
 
   async function act(id: number, run: () => Promise<{ campaigns: Campaign[] }>) {
     setBusyId(id)
@@ -583,7 +584,23 @@ export function CampaignsPage() {
     }
   }
 
-  if (!campaigns) return loadError ? <Text variant="body">Couldn’t load campaigns. Check the router is reachable.</Text> : <Spinner fullPage />
+  if (!campaigns) {
+    if (!loadError) return <Spinner fullPage />
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 12 }}>
+        <Text variant="body">Couldn’t load campaigns ({loadError}). Check the router is reachable.</Text>
+        <Button
+          variant="secondary"
+          onPress={() => {
+            setLoadError(null)
+            setReload((n) => n + 1)
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    )
+  }
 
   const running = campaigns.filter((c) => c.active)
   const totalRevenue = campaigns.reduce((a, c) => a + c.revenue, 0)

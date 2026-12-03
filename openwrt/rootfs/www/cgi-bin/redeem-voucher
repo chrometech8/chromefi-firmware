@@ -82,6 +82,6 @@ apply_tier "$mac" "$existing_pesos" "$existing_pesos" "$new_total"
 
 # Mark the voucher used (rewrite the file with this line updated).
 printf '%s%s %s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$v_created" "$now_ts" "$mac" "$v_mbps" > "$VOUCHERS_FILE"
-echo "$now_ts voucher $mac $code $v_secs" >> "$TRANSACTIONS_LOG"
+tx_append "$now_ts voucher $mac $code $v_secs"
 
 printf '{"status":"ok","mac":"%s","added_secs":%s,"total_secs":%s,"mbps":%s}\n' "$mac" "$v_secs" "$new_total" "$v_mbps"

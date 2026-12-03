@@ -104,9 +104,14 @@ export type DashboardData = {
   }
   /** WAN interface byte counters since the router last started. */
   data: { wan_rx_bytes: number; wan_tx_bytes: number }
+  /** [package seconds, price] per WiFi rate, for valuing vouchers. */
+  price_for_secs: [number, number][]
+  /** The newest transactions (as getTransactions), when asked for with tx. */
+  recent: Transaction[]
 }
 
-export const getDashboard = () => apiJson<DashboardData>(apiGet('dashboard'))
+/** tx: also return that many newest transactions (0-50). */
+export const getDashboard = (tx = 0) => apiJson<DashboardData>(apiGet(`dashboard?tx=${tx}`))
 
 /** mbps 0: the voucher gives no speed of its own (the coin-rate speed applies). */
 export type Voucher = { code: string; seconds: number; created: number; used: number; used_mac: string; mbps: number }

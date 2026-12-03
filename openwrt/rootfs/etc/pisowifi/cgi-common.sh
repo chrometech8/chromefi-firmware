@@ -11,9 +11,19 @@ NOW_PINNED="$(date +%s)"
 # qs_get <name> -> prints the value of QUERY_STRING param <name>.
 # Params used by this project (mac, amount, secret) never need characters
 # outside [A-Za-z0-9:_-], so this intentionally skips full percent-decoding.
+# Shell only: helper programs cost ~10 ms each on this CPU, per request.
+# set -f: the split words come from the client; they must not glob files.
 qs_get() {
-	name="$1"
-	echo "$QUERY_STRING" | tr '&' '\n' | awk -F= -v k="$name" '$1==k {print substr($0, length(k)+2); exit}'
+	_qs_ifs="$IFS"; IFS='&'; set -f
+	for _qs in $QUERY_STRING; do
+		case "$_qs" in "$1="*)
+			IFS="$_qs_ifs"; set +f
+			echo "${_qs#*=}"
+			return 0
+			;;
+		esac
+	done
+	IFS="$_qs_ifs"; set +f
 }
 
 json_header() {

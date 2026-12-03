@@ -26,12 +26,28 @@ fail() {
 
 list_json() {
 	active_ids="$(campaigns_active | cut -d'|' -f1 | tr '\n' ' ')"
+	# Performance: finished days from their summaries (campaigns field,
+	# config.sh TX_DAILY_FILE), the rest from the log.
+	rolled="$(tx_rolled_until)"
+	txrecent="$STATE_DIR/.campaigns_tx.$$"
+	mkdir -p "$STATE_DIR"
+	tx_since "$rolled" > "$txrecent"
 	json_header
 	printf '{"status":"ok","campaigns":['
-	[ -f "$CAMPAIGNS_FILE" ] && awk -F'|' -v active=" $active_ids " -v txlog="$TRANSACTIONS_LOG" -v imgs="$(campaign_images)" '
+	[ -f "$CAMPAIGNS_FILE" ] && awk -F'|' -v active=" $active_ids " -v txlog="$txrecent" -v daily="$TX_DAILY_FILE" -v imgs="$(campaign_images)" '
 		BEGIN {
 			n = split(imgs, im, " ")
 			for (i = 1; i <= n; i++) { split(im[i], p, ":"); img[p[1]] = p[2] }
+			while ((getline line < daily) > 0) {
+				split(line, f, " ")
+				if (f[13] == "" || f[13] == "-") continue
+				m = split(f[13], cs, ",")
+				for (i = 1; i <= m; i++) {
+					split(cs[i], c, ":")
+					cnt[c[1]] += c[2]; rev[c[1]] += c[3]; secs[c[1]] += c[4]
+					if (c[5] + 0 > last[c[1]]) last[c[1]] = c[5] + 0
+				}
+			}
 			while ((getline line < txlog) > 0) {
 				split(line, f, " ")
 				if (f[2] != "coin" || f[6] == "" || f[6] == "-") continue
@@ -53,6 +69,7 @@ list_json() {
 				(index(active, " " id " ") ? "true" : "false"), cnt[id], rev[id], secs[id], last[id], img[id]
 		}
 	' "$CAMPAIGNS_FILE"
+	rm -f "$txrecent"
 	printf ']}\n'
 }
 

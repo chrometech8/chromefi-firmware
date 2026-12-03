@@ -17,7 +17,19 @@ random_token() {
 
 cookie_value() {
 	# Cookie: a=1; pwadmin=XYZ; b=2
-	echo "$HTTP_COOKIE" | tr ';' '\n' | sed 's/^ *//' | awk -F= -v k="$1" '$1==k {print $2; exit}'
+	# Shell only, as qs_get (cgi-common.sh): this runs on every admin request.
+	_cv_ifs="$IFS"; IFS=';'; set -f
+	for _cv in $HTTP_COOKIE; do
+		while :; do case "$_cv" in ' '*) _cv="${_cv# }" ;; *) break ;; esac; done
+		case "$_cv" in "$1="*)
+			IFS="$_cv_ifs"; set +f
+			_cv="${_cv#*=}"
+			echo "${_cv%%=*}"
+			return 0
+			;;
+		esac
+	done
+	IFS="$_cv_ifs"; set +f
 }
 
 create_admin_session() {

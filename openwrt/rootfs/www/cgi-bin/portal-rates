@@ -38,14 +38,26 @@ campaigns_active | awk -F'|' -v imgs="$(campaign_images)" '
 '
 
 # "Popular" on the portal: the coin amount paid most often in the last 30
-# days. Worked out at most hourly (it reads the whole log), cached in RAM.
+# days (finished days from their summaries, the rest from the log).
+# Worked out at most hourly, cached in RAM.
 pop_cache="$STATE_DIR/popular_amount"
 if [ -z "$(find "$pop_cache" -mmin -60 2>/dev/null)" ]; then
 	mkdir -p "$STATE_DIR"
-	awk -v since="$(( $(now) - 30 * 86400 ))" '
-		$2 == "coin" && $1 >= since { c[$4]++ }
+	since=$(( $(now) - 30 * 86400 ))
+	raw_from="$(tx_rolled_until)"
+	[ "$raw_from" -lt "$since" ] && raw_from="$since"
+	{
+		[ -s "$TX_DAILY_FILE" ] && awk -v since="$since" '$1 + 86400 > since && $12 != "-" { print "D", $12 }' "$TX_DAILY_FILE"
+		tx_since "$raw_from"
+	} | awk '
+		$1 == "D" {
+			n = split($2, dp, ",")
+			for (i = 1; i <= n; i++) { split(dp[i], kv, ":"); c[kv[1] + 0] += kv[2] }
+			next
+		}
+		$2 == "coin" { c[$4 + 0]++ }
 		END { for (a in c) if (c[a] > best) { best = c[a]; amt = a } print amt + 0 }
-	' "$TRANSACTIONS_LOG" 2>/dev/null > "$pop_cache.tmp" && mv "$pop_cache.tmp" "$pop_cache"
+	' 2>/dev/null > "$pop_cache.tmp" && mv "$pop_cache.tmp" "$pop_cache"
 fi
 popular=0
 [ -f "$pop_cache" ] && read -r popular < "$pop_cache"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getDashboard, getRates, getTransactions, type DashboardData, type Transaction } from '../api.ts'
+import { getDashboard, type DashboardData, type Transaction } from '../api.ts'
 
 // The router is a small MIPS board: refresh often enough to feel live,
 // rarely enough that an open dashboard tab costs it nothing noticeable.
@@ -15,7 +15,9 @@ export type DashboardState = {
   updatedAt: number | null
 }
 
-export function useDashboard(txLimit = 12): DashboardState {
+/** txLimit: how many recent transactions to fetch along (0 = none). One
+ * request either way: each CGI request costs the router ~0.2 s on its own. */
+export function useDashboard(txLimit = 0): DashboardState {
   const [state, setState] = useState<DashboardState>({
     data: null,
     transactions: [],
@@ -27,13 +29,13 @@ export function useDashboard(txLimit = 12): DashboardState {
   useEffect(() => {
     let alive = true
     function refresh() {
-      Promise.all([getDashboard(), getTransactions(txLimit), getRates()])
-        .then(([data, tx, rates]) => {
+      getDashboard(txLimit)
+        .then((data) => {
           if (!alive) return
           setState({
             data,
-            transactions: tx.transactions,
-            priceForSecs: new Map(rates.rates.map((r) => [r.minutes * 60, r.amount])),
+            transactions: data.recent ?? [],
+            priceForSecs: new Map(data.price_for_secs ?? []),
             error: false,
             updatedAt: Date.now(),
           })

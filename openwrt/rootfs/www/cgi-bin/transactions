@@ -1,8 +1,10 @@
 #!/bin/sh
 # Admin: transactions, newest first. ?limit=N returns the last N (default
-# 100, at most 5000). Each carries "id", its line number in the log, which
-# stays the same as new transactions are appended (until Reset Earnings
-# clears the log).
+# 100, at most 5000). Each carries "id", its line number in the log plus
+# the lines pruned from its front (config.sh, TX_ID_BASE_FILE), which stays
+# the same as new transactions are appended (until Reset Earnings clears
+# the log). Only the recent log is listed; older days are in the daily
+# summaries.
 
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
@@ -16,8 +18,12 @@ case "$limit" in ''|*[!0-9]*) limit=100 ;; esac
 json_header
 printf '{"status":"ok","transactions":['
 
+base=0
+[ -f "$TX_ID_BASE_FILE" ] && read -r base < "$TX_ID_BASE_FILE"
+case "$base" in ''|*[!0-9]*) base=0 ;; esac
+
 first=1
-awk '{ print NR, $0 }' "$TRANSACTIONS_LOG" | tail -n "$limit" \
+awk -v base="$base" '{ print base + NR, $0 }' "$TRANSACTIONS_LOG" | tail -n "$limit" \
 	| awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}' \
 	| while read -r t_id t_epoch t_source t_mac t_f4 t_f5 t_f6 _; do
 	[ -z "$t_epoch" ] && continue

@@ -2,9 +2,13 @@
 # Admin: everything the owner dashboard shows, in one response, so the
 # router answers one request per refresh instead of one per panel.
 #
-# Revenue/sessions come from one awk pass over TRANSACTIONS_LOG:
+# Revenue/sessions come from one awk pass over the daily summaries of
+# finished days and the transaction log since then (config.sh, next to
+# TX_DAILY_FILE):
 #   "<epoch> coin <mac> <pesos> <added_secs>"
 #   "<epoch> voucher <mac> <code> <added_secs>"
+# The log's day before that is read too, as context only: sessions that
+# carry over midnight, and "yesterday at this time".
 # Days and hours are the router's LOCAL time (its timezone setting), so
 # "today" matches the owner's wall clock. The page derives weeks, months,
 # growth and best day from the daily arrays.
@@ -17,6 +21,13 @@
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
 
+# ?tx=N (0-50): also the N newest transactions, as cgi-bin/transactions
+# lists them, so the Dashboard page needs one request instead of three.
+tx_n="$(qs_get tx)"
+case "$tx_n" in ''|*[!0-9]*) tx_n=0 ;; esac
+[ "${#tx_n}" -gt 2 ] && tx_n=50
+[ "$tx_n" -gt 50 ] && tx_n=50
+
 now_ts="$(now)"
 tz="$(date +%z 2>/dev/null)"
 case "$tz" in [+-][0-9][0-9][0-9][0-9]) ;; *) tz="+0000" ;; esac
@@ -28,15 +39,28 @@ for f in "$SESSIONS_DIR"/*; do
 	[ $(( expiry - now_ts )) -gt 0 ] && active_now=$((active_now + 1))
 done
 
+rolled="$(tx_rolled_until)"
+raw_from=0
+[ "$rolled" -gt 0 ] && raw_from=$(( rolled - 86400 ))
+daily_in="$TX_DAILY_FILE"
+[ -f "$daily_in" ] || daily_in=/dev/null
+
 json_header
 printf '{"status":"ok","now":%s,"active_now":%s,' "$now_ts" "$active_now"
 
 # --- revenue, sessions, vouchers -------------------------------------
-awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_FILE" '
-	function arr(a, n,    i, s) {
+tx_since "$raw_from" | awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_FILE" \
+	-v daily="$daily_in" -v rolled="$rolled" '
+	# JSON array of a[0..n-1]. Element by element only up to the last
+	# non-zero one; the zeros after it come in one piece (ZT). This awk
+	# spends ~0.1 ms per step, and a young shop has 366 days, mostly empty.
+	function arr(a, n,    i, s, L) {
+		L = -1
+		for (i in a) if (i + 0 < n && i + 0 > L && a[i] + 0 != 0) L = i + 0
+		if (L < 0) return "[0" substr(ZT, 1, 2 * (n - 1)) "]"
 		s = ""
-		for (i = 0; i < n; i++) s = s (i ? "," : "") (a[i] + 0)
-		return "[" s "]"
+		for (i = 0; i <= L; i++) s = s (i ? "," : "") (a[i] + 0)
+		return "[" s substr(ZT, 1, 2 * (n - 1 - L)) "]"
 	}
 	BEGIN {
 		off = (substr(tz, 1, 1) == "-" ? -1 : 1) * (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60)
@@ -45,6 +69,8 @@ awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_F
 		now_tod = (now + off) % 86400
 		DAYS = 366
 		nsess = 0
+		ZT = ",0"
+		while (length(ZT) < 2 * DAYS) ZT = ZT ZT
 	}
 	FILENAME == rates {
 		if ($1 != "") price_for_secs[$2 * 60] = $1
@@ -58,26 +84,53 @@ awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_F
 		inv[key]++
 		next
 	}
+	# Summary of one finished day (format: config.sh, TX_DAILY_FILE).
+	FILENAME == daily {
+		ds = $1 + 0
+		# Rounded, in case the timezone changed since the day was summarized.
+		d = today - int((ds + off + 43200) / 86400)
+		if ($9 + 0 > 0 && (first == 0 || $9 + 0 < first)) first = $9 + 0
+		total += $2
+		if (d >= 0 && d < DAYS) { rev[d] += $2; ctx[d] += $3; vtx[d] += $4; vval[d] += $5; sess[d] += $6 }
+		if (d >= 0 && d < 30) {
+			v30 += $4; v30_val += $5; dur_sum += $7; dur_n += $8
+			split($10, hp, ","); split($11, ht, ",")
+			for (i = 1; i <= 24; i++) { hod_rev[i - 1] += hp[i]; hod_tx[i - 1] += ht[i] }
+			if ($12 != "-") {
+				m = split($12, dl, ",")
+				for (i = 1; i <= m; i++) {
+					split(dl[i], kv, ":"); pesos = kv[1] + 0
+					if (!(pesos in den_rev)) den_keys[nden++] = pesos
+					den_rev[pesos] += pesos * kv[2]; den_cnt[pesos] += kv[2]
+				}
+			}
+		}
+		next
+	}
 	{
 		t = $1 + 0; src = $2; mac = $3; secs = $5 + 0
 		if (t <= 0) next
-		if (first == 0 || t < first) first = t
+		# Before "rolled": already in the summaries, read for context only.
+		ctxonly = (t < rolled)
 		d = today - int((t + off) / 86400)
 		tod = (t + off) % 86400
 		h = int(tod / 3600)
+		if (!ctxonly && (first == 0 || t < first)) first = t
 
 		if (src == "coin") {
 			pesos = $4 + 0
-			total += pesos; coin_total_tx++
-			if (d >= 0 && d < DAYS) { rev[d] += pesos; ctx[d]++ }
-			if (d == 0) { hrev[h] += pesos; htx[h]++ }
 			if (d == 1 && tod <= now_tod) yest_same += pesos
-			if (d >= 0 && d < 30) {
-				hod_rev[h] += pesos; hod_tx[h]++
-				if (!(pesos in den_rev)) den_keys[nden++] = pesos
-				den_rev[pesos] += pesos; den_cnt[pesos]++
+			if (!ctxonly) {
+				total += pesos
+				if (d >= 0 && d < DAYS) { rev[d] += pesos; ctx[d]++ }
+				if (d == 0) { hrev[h] += pesos; htx[h]++ }
+				if (d >= 0 && d < 30) {
+					hod_rev[h] += pesos; hod_tx[h]++
+					if (!(pesos in den_rev)) den_keys[nden++] = pesos
+					den_rev[pesos] += pesos; den_cnt[pesos]++
+				}
 			}
-		} else if (src == "voucher") {
+		} else if (src == "voucher" && !ctxonly) {
 			val = (secs in price_for_secs) ? price_for_secs[secs] : 0
 			if (d >= 0 && d < DAYS) { vtx[d]++; vval[d] += val }
 			if (d == 0) htx[h]++
@@ -89,26 +142,44 @@ awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_F
 			send[cur[mac]] += secs
 		} else {
 			cur[mac] = nsess; sst[nsess] = t; send[nsess] = t + secs
-			if (d >= 0 && d < DAYS) sess[d]++
+			if (!ctxonly && d >= 0 && d < DAYS) sess[d]++
 			nsess++
 		}
 	}
 	END {
-		# Concurrent users per minute today, for peak users (today and per hour).
+		# Peak concurrent users today (and per hour), by minute. Each session
+		# adds +1 at its first minute today and -1 after its last; walking
+		# only those minutes in order gives the count between them (stepping
+		# through every minute of every session took most of a second).
+		nev = 0
 		for (n = 0; n < nsess; n++) {
 			a = sst[n]; b = send[n]
 			if (b > now) b = now
-			if (now - sst[n] < 30 * 86400 && send[n] > sst[n]) {
+			if (sst[n] >= rolled && now - sst[n] < 30 * 86400 && send[n] > sst[n]) {
 				dur_sum += (send[n] < now ? send[n] : now) - sst[n]; dur_n++
 			}
 			if (b <= day_start) continue
 			if (a < day_start) a = day_start
-			for (m = int((a - day_start) / 60); m <= int((b - 1 - day_start) / 60); m++) {
-				conc[m]++
-				if (conc[m] > peak) peak = conc[m]
-				hh = int(m / 60)
-				if (conc[m] > hpeak[hh]) hpeak[hh] = conc[m]
-			}
+			ma = int((a - day_start) / 60); mb = int((b - 1 - day_start) / 60)
+			if (mb < ma) continue
+			if (!(ma in delta)) ev[nev++] = ma
+			delta[ma]++
+			if (!((mb + 1) in delta)) ev[nev++] = mb + 1
+			delta[mb + 1]--
+		}
+		# Insertion sort: few events, and sessions arrive nearly in order.
+		for (i = 1; i < nev; i++) {
+			v = ev[i]
+			for (j = i - 1; j >= 0 && ev[j] > v; j--) ev[j + 1] = ev[j]
+			ev[j + 1] = v
+		}
+		c = 0
+		for (i = 0; i + 1 < nev; i++) {
+			c += delta[ev[i]]
+			if (c <= 0) continue
+			# c users over minutes ev[i] .. ev[i+1]-1.
+			if (c > peak) peak = c
+			for (hh = int(ev[i] / 60); hh <= int((ev[i + 1] - 1) / 60); hh++) if (c > hpeak[hh]) hpeak[hh] = c
 		}
 
 		printf "\"tz_offset\":%d,\"today_start\":%d,\"total_revenue\":%d,\"first_epoch\":%d,", off, day_start, total, first
@@ -124,6 +195,10 @@ awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_F
 			k = den_keys[i]
 			printf "%s{\"pesos\":%d,\"count\":%d,\"revenue\":%d}", (i ? "," : ""), k, den_cnt[k], den_rev[k]
 		}
+		# Package price by length, for valuing voucher transactions.
+		printf "],\"price_for_secs\":["
+		np = 0
+		for (k in price_for_secs) printf "%s[%d,%d]", (np++ ? "," : ""), k, price_for_secs[k]
 		printf "],\"voucher_stock\":["
 		for (i = 0; i < ninv; i++) {
 			split(inv_keys[i], kk, " ")
@@ -132,7 +207,34 @@ awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -v vouchers="$VOUCHERS_F
 		}
 		printf "],"
 	}
-' "$RATES_FILE" "$VOUCHERS_FILE" "$TRANSACTIONS_LOG"
+' "$RATES_FILE" "$VOUCHERS_FILE" "$daily_in" -
+
+# --- newest transactions (?tx=N) ---------------------------------------
+# Same objects and ids as cgi-bin/transactions: id = pruned lines + line no.
+printf '"recent":['
+if [ "$tx_n" -gt 0 ] && [ -s "$TRANSACTIONS_LOG" ]; then
+	tx_total="$(wc -l < "$TRANSACTIONS_LOG")"
+	tx_base=0
+	[ -f "$TX_ID_BASE_FILE" ] && read -r tx_base < "$TX_ID_BASE_FILE"
+	case "$tx_base" in ''|*[!0-9]*) tx_base=0 ;; esac
+	tail -n "$tx_n" "$TRANSACTIONS_LOG" | awk -v last=$(( tx_base + tx_total )) '
+		$1 != "" { l[++n] = $0 }
+		END {
+			for (i = n; i >= 1; i--) {
+				split(l[i], f, " ")
+				id = last - n + i
+				if (f[2] == "coin") {
+					camp = (f[6] ~ /^[0-9]+$/) ? f[6] : "null"
+					printf "%s{\"id\":%d,\"epoch\":%d,\"source\":\"coin\",\"mac\":\"%s\",\"pesos\":%d,\"added_secs\":%d,\"campaign\":%s}", \
+						(o++ ? "," : ""), id, f[1], f[3], f[4], f[5], camp
+				} else {
+					printf "%s{\"id\":%d,\"epoch\":%d,\"source\":\"voucher\",\"mac\":\"%s\",\"code\":\"%s\",\"added_secs\":%d}", \
+						(o++ ? "," : ""), id, f[1], f[3], f[4], f[5]
+				}
+			}
+		}'
+fi
+printf '],'
 
 # --- machine health -------------------------------------------------
 # Shell builtins for /proc (each helper program costs ~10-20 ms here).
@@ -153,7 +255,8 @@ read -r cpu_load _ < /proc/loadavg
 wan_up=false
 ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' && wan_up=true
 portal_up=false
-nft list table inet pisowifi >/dev/null 2>&1 && portal_up=true
+# Table names only: listing the table itself dumps every rule and set (~2x slower).
+case "$(nft list tables 2>/dev/null)" in *"inet pisowifi"*) portal_up=true ;; esac
 wifi_up=false
 [ "$(wifi_ap_up)" = "1" ] && wifi_up=true
 coinslot_online=false

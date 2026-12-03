@@ -28,7 +28,7 @@ function ShareBars({ rows }: { rows: { label: string; value: number; note: strin
 }
 
 export function RevenuePage() {
-  const { data: d, error } = useDashboard(1)
+  const { data: d, error } = useDashboard(0)
   if (!d) return error ? <Text variant="body">Couldn’t load revenue. Check the router is reachable.</Text> : <Spinner fullPage />
 
   const w = summarizePeriod(d, '7d')

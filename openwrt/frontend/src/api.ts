@@ -28,12 +28,23 @@ export function apiPostBlob(path: string, blob: Blob): Promise<Response> {
 
 export class ApiError extends Error {}
 
+/** Fired on window when an admin request is refused because the login ended
+ * (it expired, or the admin logged in on another device: the router keeps
+ * one admin session). useSession listens and shows the login screen. */
+export const SESSION_LOST_EVENT = 'chromefi:session-lost'
+
 /** Parses the CGI scripts' `{"status":"ok"|"error", ...}` envelope, throwing
  * ApiError with the script's own message on "error" or a network failure. */
 export async function apiJson<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) throw new ApiError(`request failed: ${response.status}`)
   const data = await response.json()
-  if (data.status !== 'ok') throw new ApiError(data.message || 'request failed')
+  if (data.status !== 'ok') {
+    // The two refusals of require_admin_auth (admin-common.sh).
+    if (data.message === 'not authenticated' || data.message === 'session expired') {
+      window.dispatchEvent(new Event(SESSION_LOST_EVENT))
+    }
+    throw new ApiError(data.message || 'request failed')
+  }
   return data as T
 }

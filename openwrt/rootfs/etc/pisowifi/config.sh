@@ -133,6 +133,58 @@ COIN_SEQ_FILE="$STATE_DIR/coin_seq"
 # Earnings/vouchers - persistent (part of the overlay), survives reboot.
 DATA_DIR="/etc/pisowifi/data"
 TRANSACTIONS_LOG="$DATA_DIR/transactions.log"
+# The log above keeps only recent transactions (TX_KEEP_DAYS, at most
+# TX_KEEP_LINES): it would otherwise grow for years, until reading it takes
+# seconds and it fills the flash. Older days live on as one summary line per
+# day in TX_DAILY_FILE, written by tx-rollup.sh once a day:
+#   "<local day start> <coin pesos> <coin tx> <voucher tx> <voucher value>
+#    <sessions> <session secs sum> <session count> <first tx epoch>
+#    <pesos per hour x24, comma-separated> <tx per hour x24>
+#    <coin amounts 'pesos:count,...' or -> <campaigns 'id:tx:pesos:secs:last,...' or ->"
+# Every finished day gets a line (zeros included), so the last line says how
+# far summaries reach: readers take days before that from the summaries and
+# the rest from the log (tx_rolled_until, tx_since below).
+TX_DAILY_FILE="$DATA_DIR/tx_daily.txt"
+TX_KEEP_DAYS=45
+TX_KEEP_LINES=8000
+# Lines pruned from the front of the log so far: transaction ids are this
+# plus the line number, so they stay the same after a prune.
+TX_ID_BASE_FILE="$DATA_DIR/tx_id_base"
+# Taken by every log writer and by the pruner, so a coin logged while the
+# log is being rewritten is never lost.
+TX_LOCK="$STATE_DIR/tx.lock"
+
+# tx_append <line>: adds one transaction to the log.
+tx_append() {
+	{
+		flock -x 9 2>/dev/null
+		echo "$*" >> "$TRANSACTIONS_LOG"
+	} 9>> "$TX_LOCK"
+}
+
+# Start of the first day the daily summaries don't cover yet (0 = none yet).
+tx_rolled_until() {
+	_tru=0
+	if [ -s "$TX_DAILY_FILE" ]; then
+		set -- $(tail -n 1 "$TX_DAILY_FILE")
+		case "$1" in '' | *[!0-9]*) ;; *) _tru=$(( $1 + 86400 )) ;; esac
+	fi
+	echo "$_tru"
+}
+
+# tx_since <epoch>: the log's lines from <epoch> on. Reads only the end of
+# the file when that's enough (the log is in time order), so a reader that
+# wants the last day or two doesn't pay for the whole log.
+tx_since() {
+	[ -s "$TRANSACTIONS_LOG" ] || return 0
+	# The last 3000 lines, unless even their first is from <epoch> on (then
+	# older lines may count too, and the whole log is read).
+	if [ "${1:-0}" -gt 0 ]; then
+		tail -n 3000 "$TRANSACTIONS_LOG" | awk -v s="$1" 'NR == 1 && $1 + 0 >= s { exit 3 } $1 + 0 >= s'
+		[ $? -eq 3 ] || return 0
+	fi
+	awk -v s="${1:-0}" '$1 + 0 >= s' "$TRANSACTIONS_LOG"
+}
 VOUCHERS_FILE="$DATA_DIR/vouchers.txt"
 # One line per coin-rate tier: "<amount_pesos> <minutes> <mbps>". Also
 # persistent - this is pricing, not session state.

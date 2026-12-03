@@ -4,7 +4,13 @@
 require_admin_auth
 require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
 
-: > "$TRANSACTIONS_LOG"
+# Under the log lock, so a coin logged at the same moment isn't lost
+# halfway through. The daily summaries go too: they are earnings history.
+{
+	flock -x 9 2>/dev/null
+	: > "$TRANSACTIONS_LOG"
+	rm -f "$TX_DAILY_FILE" "$TX_ID_BASE_FILE" "$STATE_DIR/popular_amount"
+} 9>> "$TX_LOCK"
 
 json_header
 echo '{"status":"ok"}'

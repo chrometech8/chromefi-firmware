@@ -94,7 +94,7 @@ echo $(( coin_seq + 1 )) > "$COIN_SEQ_FILE"
 # coin's value is a fact the moment it's accepted, independent of whether
 # the customer ever taps "Done Paying" to actually apply it. The 6th field
 # is the campaign that priced it ("-" for none), for campaign performance.
-echo "$now_ts coin $mac $amount $added $campaign" >> "$TRANSACTIONS_LOG"
+tx_append "$now_ts coin $mac $amount $added $campaign"
 
 # Refresh (not delete) the claim: more coins may be coming in the same
 # sitting, and deleting it here would reject every coin after the first

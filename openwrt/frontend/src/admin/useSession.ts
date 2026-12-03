@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError } from '../api.ts'
+import { ApiError, SESSION_LOST_EVENT } from '../api.ts'
 import { getSettings, login as apiLogin, logout as apiLogout } from './api.ts'
 
 export type SessionState = 'checking' | 'anon' | 'authed'
@@ -14,6 +14,14 @@ export function useSession() {
   }, [])
 
   useEffect(check, [check])
+
+  // Any page's request finding the login gone: back to the login screen,
+  // rather than that page showing "couldn't load".
+  useEffect(() => {
+    const lost = () => setState((s) => (s === 'authed' ? 'anon' : s))
+    window.addEventListener(SESSION_LOST_EVENT, lost)
+    return () => window.removeEventListener(SESSION_LOST_EVENT, lost)
+  }, [])
 
   const login = useCallback(async (password: string) => {
     try {
