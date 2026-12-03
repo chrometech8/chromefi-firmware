@@ -16,6 +16,7 @@ import {
   type VoucherDesign,
 } from '../api.ts'
 import { formatLength, formatPeso } from '../dashboard/model.ts'
+import { ratePriceFor, resolveVoucherPrice } from '../voucherPrice.ts'
 import { SIZES, VoucherCard, type VoucherFace } from '../VoucherCard.tsx'
 
 const ACCENTS = ['#0ea5e9', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#16a34a', '#111827']
@@ -64,14 +65,14 @@ function logoPng(file: File): Promise<Blob> {
   })
 }
 
-/** Price and speed come from the WiFi rate with the same length, if any. */
-function faceOf(v: Pick<Voucher, 'code' | 'seconds' | 'mbps'>, rates: Rate[]): VoucherFace {
+/** The voucher's own price and speed; failing those, the WiFi rate with the same length. */
+function faceOf(v: Pick<Voucher, 'code' | 'seconds' | 'mbps' | 'price'>, rates: Rate[]): VoucherFace {
   const rate = rates.find((r) => r.minutes * 60 === v.seconds)
   const mbps = v.mbps || rate?.mbps || 0
   return {
     code: v.code,
     length: formatLength(v.seconds),
-    price: rate ? formatPeso(rate.amount) : null,
+    price: v.price !== null ? formatPeso(v.price) : rate ? formatPeso(rate.amount) : null,
     speed: mbps ? `${mbps} Mbps` : null,
   }
 }
@@ -126,6 +127,7 @@ export function VoucherDesignPage() {
   const [newMinutes, setNewMinutes] = useState('60')
   const [newCount, setNewCount] = useState('12')
   const [newMbps, setNewMbps] = useState('')
+  const [newPrice, setNewPrice] = useState('')
   const [paper, setPaper] = useState<Paper>('A4')
   const [printError, setPrintError] = useState<string>()
   const [sheet, setSheet] = useState<VoucherFace[] | null>(null)
@@ -163,7 +165,7 @@ export function VoucherDesignPage() {
     const unused = vouchers.filter((v) => !v.used).sort((a, b) => b.created - a.created)
     const map = new Map<string, Voucher[]>()
     for (const v of unused) {
-      const key = `${v.seconds}:${v.mbps}`
+      const key = `${v.seconds}:${v.mbps}:${v.price ?? ''}`
       map.set(key, [...(map.get(key) ?? []), v])
     }
     const list = [...map.entries()]
@@ -185,8 +187,14 @@ export function VoucherDesignPage() {
   }
   const dirty = JSON.stringify(design) !== JSON.stringify(saved)
   const logoUrl = logo.has ? voucherLogoUrl(logo.v) : null
-  const sample = vouchers.find((v) => !v.used) ?? { code: 'AB12-CD34', seconds: (rates[1] ?? rates[0])?.minutes * 60 || 3600, mbps: 0 }
+  const sample = vouchers.find((v) => !v.used) ?? {
+    code: 'AB12-CD34',
+    seconds: (rates[1] ?? rates[0])?.minutes * 60 || 3600,
+    mbps: 0,
+    price: null,
+  }
   const selected = groups.find((g) => g.key === group) ?? groups[0]
+  const newRatePrice = ratePriceFor(Number(newMinutes), rates)
   // A printed card's width: the A4 width inside the 8mm margins (~733 CSS px)
   // split per row, less the 2.5mm cut-line padding on each side (~19 px).
   const printedWidth = 733 / SIZES[design.size].perRow - 19
@@ -260,12 +268,17 @@ export function VoucherDesignPage() {
     if (!Number.isInteger(mins) || mins < 1) return setPrintError('Minutes must be a whole number above 0.')
     if (!Number.isInteger(count) || count < 1 || count > 100) return setPrintError('Make 1 to 100 vouchers at a time.')
     if (!Number.isInteger(mbps) || mbps < 0 || mbps > 1000) return setPrintError('Speed must be 1 to 1000 Mbps, or blank.')
+    const { price, error: priceError } = resolveVoucherPrice(newPrice, mins, rates)
+    if (priceError !== undefined) return setPrintError(priceError)
     setBusy('print')
     try {
-      const { codes } = await generateVouchers(mins * 60, count, mbps)
+      const { codes } = await generateVouchers(mins * 60, count, mbps, price)
       const now = Math.floor(Date.now() / 1000)
-      setVouchers((prev) => [...prev, ...codes.map((code) => ({ code, seconds: mins * 60, created: now, used: 0, used_mac: '', mbps }))])
-      setSheet(codes.map((code) => faceOf({ code, seconds: mins * 60, mbps }, rates)))
+      setVouchers((prev) => [
+        ...prev,
+        ...codes.map((code) => ({ code, seconds: mins * 60, created: now, used: 0, used_mac: '', mbps, price })),
+      ])
+      setSheet(codes.map((code) => faceOf({ code, seconds: mins * 60, mbps, price }, rates)))
     } catch (err) {
       setPrintError(err instanceof ApiError ? err.message : 'Couldn’t make the vouchers.')
     } finally {
@@ -439,9 +452,15 @@ export function VoucherDesignPage() {
                   <TextField label="How many" value={howMany} onChange={(v) => setHowMany(v.replace(/\D/g, ''))} placeholder="All" />
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <TextField label="Minutes" value={newMinutes} onChange={(v) => setNewMinutes(v.replace(/\D/g, ''))} />
                   <TextField label="How many" value={newCount} onChange={(v) => setNewCount(v.replace(/\D/g, ''))} />
+                  <TextField
+                    label="Price (₱)"
+                    value={newPrice}
+                    onChange={(v) => setNewPrice(v.replace(/\D/g, ''))}
+                    placeholder={newRatePrice !== undefined ? `${newRatePrice} (rate)` : ''}
+                  />
                   <TextField label="Mbps" value={newMbps} onChange={(v) => setNewMbps(v.replace(/\D/g, ''))} placeholder="Rate" />
                 </div>
               )}

@@ -1,11 +1,15 @@
 #!/bin/sh
 # Admin: GET lists vouchers as JSON. POST {"action":"generate","seconds":N,
-# "count":N,"mbps":N} creates N new codes; {"action":"revoke","code":
-# "XXXX-XXXX"} deletes an unused one.
+# "count":N,"mbps":N,"price":N} creates N new codes; {"action":"revoke",
+# "code":"XXXX-XXXX"} deletes an unused one.
 #
-# VOUCHERS_FILE lines: "<code> <secs> <created> <used_at> <used_mac> <mbps>".
+# VOUCHERS_FILE lines:
+#   "<code> <secs> <created> <used_at> <used_mac> <mbps> <price>"
 # mbps 0 (or missing, on lines written before speed vouchers) means the
 # voucher gives no speed of its own: the device keeps its coin-rate speed.
+# price is what the owner sells it for, in whole pesos (0 = free). "-" or
+# missing (lines written before voucher prices) means not set: reports then
+# value it at the WiFi rate with the same length, as before.
 
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
@@ -19,13 +23,14 @@ list_json() {
 	json_header
 	printf '{"status":"ok","vouchers":['
 	first=1
-	while read -r v_code v_secs v_created v_used v_used_mac v_mbps _; do
+	while read -r v_code v_secs v_created v_used v_used_mac v_mbps v_price _; do
 		[ -z "$v_code" ] && continue
 		case "$v_mbps" in ''|*[!0-9]*) v_mbps=0 ;; esac
+		case "$v_price" in ''|*[!0-9]*) v_price=null ;; esac
 		[ "$first" -eq 0 ] && printf ','
 		first=0
-		printf '{"code":"%s","seconds":%s,"created":%s,"used":%s,"used_mac":"%s","mbps":%s}' \
-			"$v_code" "$v_secs" "$v_created" "$v_used" "$v_used_mac" "$v_mbps"
+		printf '{"code":"%s","seconds":%s,"created":%s,"used":%s,"used_mac":"%s","mbps":%s,"price":%s}' \
+			"$v_code" "$v_secs" "$v_created" "$v_used" "$v_used_mac" "$v_mbps" "$v_price"
 	done < "$VOUCHERS_FILE"
 	printf ']}\n'
 }
@@ -55,6 +60,19 @@ if [ "$action" = "generate" ]; then
 	# Drop leading zeros (sh arithmetic would read "08" as bad octal).
 	mbps="$(echo "$mbps" | sed 's/^0*//')"
 	[ -z "$mbps" ] && mbps=0
+	# Whole pesos. Absent: not set ("-"), so reports use the rate price.
+	price="$(echo "$body" | sed -n 's/.*"price" *: *\([0-9][0-9]*\).*/\1/p')"
+	if [ -n "$price" ]; then
+		if [ "${#price}" -gt 5 ]; then
+			json_header
+			echo '{"status":"error","message":"price must be 0 to 99999 pesos"}'
+			exit 0
+		fi
+		price="$(echo "$price" | sed 's/^0*//')"
+		[ -z "$price" ] && price=0
+	else
+		price="-"
+	fi
 
 	now_ts="$(now)"
 	new_codes=""
@@ -62,7 +80,7 @@ if [ "$action" = "generate" ]; then
 	while [ "$i" -lt "$count" ]; do
 		code="$(gen_code)"
 		while grep -q "^$code " "$VOUCHERS_FILE"; do code="$(gen_code)"; done
-		echo "$code $seconds $now_ts 0 - $mbps" >> "$VOUCHERS_FILE"
+		echo "$code $seconds $now_ts 0 - $mbps $price" >> "$VOUCHERS_FILE"
 		new_codes="$new_codes,\"$code\""
 		i=$((i + 1))
 	done

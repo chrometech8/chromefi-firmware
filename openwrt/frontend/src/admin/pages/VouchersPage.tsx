@@ -1,18 +1,30 @@
 import { useEffect, useState } from 'react'
 import { Badge, Button, Card, CopyButton, Modal, Table, Text, TextField, type TableColumn } from '@ds'
 import { ApiError } from '../../api.ts'
-import { generateVouchers, getVouchers, revokeVoucher, type Voucher } from '../api.ts'
+import { generateVouchers, getRates, getVouchers, revokeVoucher, type Rate, type Voucher } from '../api.ts'
+import { formatPeso } from '../dashboard/model.ts'
 import { QrCode, voucherUrl } from '../QrCode.tsx'
+import { ratePriceFor, resolveVoucherPrice } from '../voucherPrice.ts'
 
 function describe(v: Voucher) {
   const mins = `${Math.round(v.seconds / 60)} min`
   return v.mbps > 0 ? `${mins} · ${v.mbps} Mbps` : mins
 }
 
+/** A voucher's own price; for vouchers made before prices, the matching
+ * rate's price marked as such ("-" if there's none). */
+function priceLabel(v: Voucher, rates: Rate[]) {
+  if (v.price !== null) return v.price === 0 ? 'Free' : formatPeso(v.price)
+  const rate = ratePriceFor(Math.round(v.seconds / 60), rates)
+  return rate !== undefined ? `${formatPeso(rate)} (rate)` : '-'
+}
+
 export function VouchersPage() {
   const [vouchers, setVouchers] = useState<Voucher[]>([])
+  const [rates, setRates] = useState<Rate[]>([])
   const [minutes, setMinutes] = useState('60')
   const [count, setCount] = useState('1')
+  const [price, setPrice] = useState('')
   const [mbps, setMbps] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -25,13 +37,22 @@ export function VouchersPage() {
   }
 
   useEffect(refresh, [])
+  useEffect(() => {
+    getRates()
+      .then((d) => setRates(d.rates))
+      .catch(() => {})
+  }, [])
+
+  const mins = parseInt(minutes, 10)
+  const ratePrice = mins > 0 ? ratePriceFor(mins, rates) : undefined
 
   async function handleGenerate() {
     setError(undefined)
-    const mins = parseInt(minutes, 10)
     const cnt = parseInt(count, 10)
     if (!mins || mins <= 0) return setError('Minutes must be positive')
     if (!cnt || cnt <= 0) return setError('Count must be positive')
+    const resolved = resolveVoucherPrice(price, mins, rates)
+    if (resolved.error !== undefined) return setError(resolved.error)
     let speed = 0
     if (mbps.trim() !== '') {
       speed = Number(mbps)
@@ -42,7 +63,7 @@ export function VouchersPage() {
 
     setBusy(true)
     try {
-      await generateVouchers(mins * 60, cnt, speed)
+      await generateVouchers(mins * 60, cnt, speed, resolved.price)
       refresh()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to generate vouchers')
@@ -68,6 +89,7 @@ export function VouchersPage() {
       ),
     },
     { key: 'minutes', header: 'Value', render: (v) => describe(v) },
+    { key: 'price', header: 'Price', render: (v) => priceLabel(v, rates) },
     {
       key: 'qr',
       header: 'QR Code',
@@ -118,6 +140,14 @@ export function VouchersPage() {
           <div className="w-[100px]">
             <TextField label="Count" value={count} onChange={setCount} />
           </div>
+          <div className="w-[140px]">
+            <TextField
+              label="Price (₱)"
+              value={price}
+              onChange={(v) => setPrice(v.replace(/\D/g, ''))}
+              placeholder={ratePrice !== undefined ? `${ratePrice} (rate)` : 'e.g. 20'}
+            />
+          </div>
           <div className="w-[160px]">
             <TextField label="Speed (Mbps)" value={mbps} onChange={setMbps} placeholder="Rate speed" />
           </div>
@@ -125,7 +155,14 @@ export function VouchersPage() {
             Generate
           </Button>
         </div>
-        <div className="mt-2">
+        <div className="mt-2 flex flex-col gap-1">
+          <Text variant="caption">
+            Price is what you sell each voucher for; it counts toward your revenue when a customer redeems it. Enter 0
+            for free vouchers.
+            {ratePrice !== undefined
+              ? ` Leave it blank to use your ${mins}-minute rate (${formatPeso(ratePrice)}).`
+              : ' No WiFi rate has this length, so enter a price.'}
+          </Text>
           <Text variant="caption">
             Speed caps each customer who redeems the voucher. Leave it blank to use the speed of their coin rate.
           </Text>
@@ -142,7 +179,9 @@ export function VouchersPage() {
           <div className="flex flex-col items-center gap-3 text-center">
             <QrCode value={voucherUrl(qrVoucher.code)} size={240} label={`QR code for voucher ${qrVoucher.code}`} />
             <span className="font-mono text-2xl font-semibold tracking-wider">{qrVoucher.code}</span>
-            <Text variant="body">{describe(qrVoucher)}</Text>
+            <Text variant="body">
+              {describe(qrVoucher)} · {priceLabel(qrVoucher, rates)}
+            </Text>
             <Text variant="caption">
               The customer connects to the WiFi, then scans this with their phone camera to start the voucher. They can
               also type the code under "Use Voucher".

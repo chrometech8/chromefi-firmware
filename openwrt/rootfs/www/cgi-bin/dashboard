@@ -6,7 +6,8 @@
 # finished days and the transaction log since then (config.sh, next to
 # TX_DAILY_FILE):
 #   "<epoch> coin <mac> <pesos> <added_secs>"
-#   "<epoch> voucher <mac> <code> <added_secs>"
+#   "<epoch> voucher <mac> <code> <added_secs> [<price>]"
+# (a voucher's price: "-" or missing = not set, valued at the rate price).
 # The log's day before that is read too, as context only: sessions that
 # carry over midnight, and "yesterday at this time".
 # Days and hours are the router's LOCAL time (its timezone setting), so
@@ -79,7 +80,9 @@ tx_since "$raw_from" | awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -
 	FILENAME == vouchers {
 		if ($1 == "" || $4 != "0") next
 		mbps = ($6 ~ /^[0-9]+$/) ? $6 + 0 : 0
-		key = $2 " " mbps
+		# Its own price, else the rate price for its length (0 if none).
+		vp = ($7 ~ /^[0-9]+$/) ? $7 + 0 : (($2 in price_for_secs) ? price_for_secs[$2] : 0)
+		key = $2 " " mbps " " vp
 		if (!(key in inv)) { inv_keys[ninv++] = key }
 		inv[key]++
 		next
@@ -131,7 +134,7 @@ tx_since "$raw_from" | awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -
 				}
 			}
 		} else if (src == "voucher" && !ctxonly) {
-			val = (secs in price_for_secs) ? price_for_secs[secs] : 0
+			val = ($6 ~ /^[0-9]+$/) ? $6 + 0 : ((secs in price_for_secs) ? price_for_secs[secs] : 0)
 			if (d >= 0 && d < DAYS) { vtx[d]++; vval[d] += val }
 			if (d == 0) htx[h]++
 			if (d >= 0 && d < 30) { hod_tx[h]++; v30++; v30_val += val }
@@ -202,8 +205,7 @@ tx_since "$raw_from" | awk -v now="$now_ts" -v tz="$tz" -v rates="$RATES_FILE" -
 		printf "],\"voucher_stock\":["
 		for (i = 0; i < ninv; i++) {
 			split(inv_keys[i], kk, " ")
-			p = (kk[1] in price_for_secs) ? price_for_secs[kk[1]] : 0
-			printf "%s{\"seconds\":%d,\"mbps\":%d,\"price\":%d,\"count\":%d}", (i ? "," : ""), kk[1], kk[2], p, inv[inv_keys[i]]
+			printf "%s{\"seconds\":%d,\"mbps\":%d,\"price\":%d,\"count\":%d}", (i ? "," : ""), kk[1], kk[2], kk[3], inv[inv_keys[i]]
 		}
 		printf "],"
 	}
@@ -228,8 +230,9 @@ if [ "$tx_n" -gt 0 ] && [ -s "$TRANSACTIONS_LOG" ]; then
 					printf "%s{\"id\":%d,\"epoch\":%d,\"source\":\"coin\",\"mac\":\"%s\",\"pesos\":%d,\"added_secs\":%d,\"campaign\":%s}", \
 						(o++ ? "," : ""), id, f[1], f[3], f[4], f[5], camp
 				} else {
-					printf "%s{\"id\":%d,\"epoch\":%d,\"source\":\"voucher\",\"mac\":\"%s\",\"code\":\"%s\",\"added_secs\":%d}", \
-						(o++ ? "," : ""), id, f[1], f[3], f[4], f[5]
+					vp = (f[6] ~ /^[0-9]+$/) ? f[6] : "null"
+					printf "%s{\"id\":%d,\"epoch\":%d,\"source\":\"voucher\",\"mac\":\"%s\",\"code\":\"%s\",\"added_secs\":%d,\"price\":%s}", \
+						(o++ ? "," : ""), id, f[1], f[3], f[4], f[5], vp
 				}
 			}
 		}'

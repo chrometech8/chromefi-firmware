@@ -28,13 +28,15 @@ fi
 now_ts="$(now)"
 match_line=""
 rest_lines=""
-while read -r v_code v_secs v_created v_used v_used_mac v_mbps _; do
+while read -r v_code v_secs v_created v_used v_used_mac v_mbps v_price _; do
 	[ -z "$v_code" ] && continue
 	case "$v_mbps" in ''|*[!0-9]*) v_mbps=0 ;; esac
+	# Price (cgi-bin/vouchers): "-" = not set; lines from older firmware lack it.
+	case "$v_price" in ''|*[!0-9]*) v_price=- ;; esac
 	if [ "$v_code" = "$code" ] && [ -z "$match_line" ]; then
-		match_line="$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps"
+		match_line="$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps $v_price"
 	else
-		rest_lines="$rest_lines$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps
+		rest_lines="$rest_lines$v_code $v_secs $v_created $v_used $v_used_mac $v_mbps $v_price
 "
 	fi
 done < "$VOUCHERS_FILE"
@@ -49,6 +51,7 @@ v_secs="$2"
 v_created="$3"
 v_used="$4"
 v_mbps="$6"
+v_price="$7"
 if [ "$v_used" != "0" ]; then
 	echo '{"status":"error","message":"voucher already used"}'
 	exit 0
@@ -82,7 +85,8 @@ fi
 apply_tier "$mac" "$existing_pesos" "$existing_pesos" "$new_total"
 
 # Mark the voucher used (rewrite the file with this line updated).
-printf '%s%s %s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$v_created" "$now_ts" "$mac" "$v_mbps" > "$VOUCHERS_FILE"
-tx_append "$now_ts voucher $mac $code $v_secs"
+printf '%s%s %s %s %s %s %s %s\n' "$rest_lines" "$code" "$v_secs" "$v_created" "$now_ts" "$mac" "$v_mbps" "$v_price" > "$VOUCHERS_FILE"
+# 6th field: the voucher's price ("-" = not set: valued at the rate price).
+tx_append "$now_ts voucher $mac $code $v_secs $v_price"
 
 printf '{"status":"ok","mac":"%s","added_secs":%s,"total_secs":%s,"mbps":%s}\n' "$mac" "$v_secs" "$new_total" "$v_mbps"

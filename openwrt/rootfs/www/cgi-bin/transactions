@@ -35,8 +35,10 @@ awk -v base="$base" '{ print base + NR, $0 }' "$TRANSACTIONS_LOG" | tail -n "$li
 		printf '{"id":%s,"epoch":%s,"source":"coin","mac":"%s","pesos":%s,"added_secs":%s,"campaign":%s}' \
 			"$t_id" "$t_epoch" "$t_mac" "$t_f4" "${t_f5:-0}" "$t_f6"
 	else
-		printf '{"id":%s,"epoch":%s,"source":"voucher","mac":"%s","code":"%s","added_secs":%s}' \
-			"$t_id" "$t_epoch" "$t_mac" "$t_f4" "$t_f5"
+		# 6th field: the voucher's price ("-" or absent: not set).
+		case "$t_f6" in ''|*[!0-9]*) t_f6=null ;; esac
+		printf '{"id":%s,"epoch":%s,"source":"voucher","mac":"%s","code":"%s","added_secs":%s,"price":%s}' \
+			"$t_id" "$t_epoch" "$t_mac" "$t_f4" "$t_f5" "$t_f6"
 	fi
 done
 

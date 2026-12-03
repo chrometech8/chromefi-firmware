@@ -72,7 +72,8 @@ tx_rollup() {
 					if (t > clast[ds, c]) clast[ds, c] = t
 				}
 			} else if (src == "voucher") {
-				vtx[ds]++; vval[ds] += price[secs] + 0; ht[ds, h]++
+				# Its own price (6th field), else the rate price.
+				vtx[ds]++; vval[ds] += ($6 ~ /^[0-9]+$/) ? $6 + 0 : price[secs] + 0; ht[ds, h]++
 			}
 		}
 		END {

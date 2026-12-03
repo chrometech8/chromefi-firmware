@@ -69,6 +69,7 @@ export function TransactionsPage() {
       header: 'Amount',
       render: (t) => {
         if (t.source === 'coin') return formatPeso(t.pesos)
+        if (t.price !== null) return formatPeso(t.price)
         const p = priceForSecs.get(t.added_secs)
         return p ? `≈ ${formatPeso(p)}` : '-'
       },

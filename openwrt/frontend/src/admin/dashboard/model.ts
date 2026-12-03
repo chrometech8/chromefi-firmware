@@ -281,7 +281,9 @@ export function sum(arr: number[], n = arr.length) {
   return sumDays(arr, 0, n)
 }
 
-/** Price of a voucher redemption, from the WiFi rate with the same length. */
+/** Price of a payment: a voucher's own price, or for vouchers made before
+ * prices, the WiFi rate with the same length. */
 export function voucherPrice(t: Transaction, priceForSecs: Map<number, number>) {
-  return t.source === 'voucher' ? (priceForSecs.get(t.added_secs) ?? 0) : t.pesos
+  if (t.source !== 'voucher') return t.pesos
+  return t.price ?? priceForSecs.get(t.added_secs) ?? 0
 }

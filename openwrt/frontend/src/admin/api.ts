@@ -62,7 +62,16 @@ export type Transaction =
       /** Id of the campaign that priced this coin, null if the normal rate did. */
       campaign: number | null
     }
-  | { id: number; epoch: number; source: 'voucher'; mac: string; code: string; added_secs: number }
+  | {
+      id: number
+      epoch: number
+      source: 'voucher'
+      mac: string
+      code: string
+      added_secs: number
+      /** The voucher's own price in pesos; null for vouchers made before prices (valued at the rate price). */
+      price: number | null
+    }
 
 /** Daily arrays are indexed by days ago: [0] is today, [365] a year back. */
 export type DashboardData = {
@@ -113,8 +122,17 @@ export type DashboardData = {
 /** tx: also return that many newest transactions (0-50). */
 export const getDashboard = (tx = 0) => apiJson<DashboardData>(apiGet(`dashboard?tx=${tx}`))
 
-/** mbps 0: the voucher gives no speed of its own (the coin-rate speed applies). */
-export type Voucher = { code: string; seconds: number; created: number; used: number; used_mac: string; mbps: number }
+/** mbps 0: the voucher gives no speed of its own (the coin-rate speed applies).
+ * price: what it sells for in pesos (0 = free); null for vouchers made before prices. */
+export type Voucher = {
+  code: string
+  seconds: number
+  created: number
+  used: number
+  used_mac: string
+  mbps: number
+  price: number | null
+}
 
 export type LicenseState = 'trial' | 'active' | 'expired'
 
@@ -401,8 +419,8 @@ export const removeVoucherLogo = () => apiJson<DesignResponse>(apiPost('voucher-
 export const voucherLogoUrl = (v: number) => `/cgi-bin/voucher-design?logo=1&v=${v}`
 
 export const getVouchers = () => apiJson<{ vouchers: Voucher[] }>(apiGet('vouchers'))
-export const generateVouchers = (seconds: number, count: number, mbps: number) =>
-  apiJson<{ codes: string[] }>(apiPost('vouchers', { action: 'generate', seconds, count, mbps }))
+export const generateVouchers = (seconds: number, count: number, mbps: number, price: number) =>
+  apiJson<{ codes: string[] }>(apiPost('vouchers', { action: 'generate', seconds, count, mbps, price }))
 export const revokeVoucher = (code: string) => apiJson<{}>(apiPost('vouchers', { action: 'revoke', code }))
 
 export const getLicenseStatus = () => apiJson<LicenseStatus>(apiGet('license-status'))
