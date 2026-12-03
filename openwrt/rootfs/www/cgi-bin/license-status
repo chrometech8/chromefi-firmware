@@ -31,6 +31,12 @@ if [ -n "$license_key" ]; then
 	masked_key="••••$last4"
 fi
 
+cfg_read alias machine_alias
+alias="$(alias_clean "$alias")"
+cfg_read alias_dirty machine_alias_dirty
+alias_pending=false
+[ "$alias_dirty" = "1" ] && alias_pending=true
+
 cfg_read last_checked license_last_checked_at
 if [ -n "$last_checked" ]; then
 	last_checked_json="$last_checked"
@@ -39,5 +45,5 @@ else
 fi
 
 json_header
-printf '{"status":"ok","state":"%s","seconds_left":%s,"license_key":"%s","device_mac":"%s","last_checked_at":%s}\n' \
-	"$state" "$seconds_left" "$masked_key" "$device_mac" "$last_checked_json"
+printf '{"status":"ok","state":"%s","seconds_left":%s,"license_key":"%s","device_mac":"%s","last_checked_at":%s,"alias":"%s","alias_pending":%s}\n' \
+	"$state" "$seconds_left" "$masked_key" "$device_mac" "$last_checked_json" "$alias" "$alias_pending"

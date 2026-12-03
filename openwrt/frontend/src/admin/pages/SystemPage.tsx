@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Text, TextField } from '@ds'
 import { ApiError } from '../../api.ts'
 import { HardResetCard } from './HardResetCard.tsx'
+import { MachineAliasField } from './MachineAliasField.tsx'
 import { SystemOptionsCard } from './SystemOptionsCard.tsx'
 import {
+  aliasError,
   activateLicense,
   applyFirmwareUpdate,
   applyManualFirmware,
@@ -53,6 +55,7 @@ export function SystemPage() {
   const [licenseKey, setLicenseKey] = useState('')
   const [licenseUsername, setLicenseUsername] = useState('')
   const [licensePassword, setLicensePassword] = useState('')
+  const [licenseAlias, setLicenseAlias] = useState('')
   const [licenseBusy, setLicenseBusy] = useState(false)
   const [licenseMessage, setLicenseMessage] = useState<{ text: string; isError: boolean } | undefined>(undefined)
 
@@ -114,11 +117,15 @@ export function SystemPage() {
 
   async function handleActivateLicense() {
     if (!licenseKey || !licenseUsername || !licensePassword) return
+    const alias = licenseAlias.trim()
+    const invalidAlias = aliasError(alias)
+    if (invalidAlias) return setLicenseMessage({ text: `Alias: ${invalidAlias}`, isError: true })
     setLicenseBusy(true)
     setLicenseMessage(undefined)
     try {
-      await activateLicense({ licenseKey, username: licenseUsername, password: licensePassword })
+      await activateLicense({ licenseKey, username: licenseUsername, password: licensePassword, alias })
       setLicensePassword('')
+      setLicenseAlias('')
       setLicenseMessage({ text: 'License activated.', isError: false })
       await refreshLicense()
     } catch (err) {
@@ -419,6 +426,19 @@ export function SystemPage() {
             </Text>
           )}
 
+          {license?.state === 'active' && (
+            <MachineAliasField
+              key={license.alias}
+              alias={license.alias}
+              pending={license.alias_pending}
+              onSaved={() => {
+                void refreshLicense()
+                // The heartbeat it started takes a few seconds: show when it landed.
+                setTimeout(() => void refreshLicense(), 8000)
+              }}
+            />
+          )}
+
           {license?.state === 'expired' && (
             <Alert tone="warning">
               Your trial has ended. Settings, WiFi Rates, Vouchers, and the client coinslot/voucher redemption are
@@ -436,6 +456,13 @@ export function SystemPage() {
               placeholder="you@example.com"
             />
             <TextField label="Password" kind="password" value={licensePassword} onChange={setLicensePassword} />
+            <TextField
+              label="Alias (optional)"
+              value={licenseAlias}
+              onChange={setLicenseAlias}
+              placeholder="Plaza branch"
+              hint="This machine's name in ChromeFi Manager. Leave it blank to keep the name it already has there."
+            />
             <div className="flex items-center gap-3">
               <Button onPress={handleActivateLicense} loading={licenseBusy}>
                 Activate

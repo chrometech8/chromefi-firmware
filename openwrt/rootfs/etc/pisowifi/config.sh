@@ -990,5 +990,23 @@ resolve_wan_iface() {
 	echo "$w"
 }
 
+# The machine's alias, the owner's name for it in ChromeFi Manager. Kept in
+# pisowifi.settings.machine_alias; machine_alias_dirty=1 means it was
+# changed here and heartbeat.sh still has to send it (see there).
+ALIAS_MAX_CHARS=60
+
+# alias_clean <text>: drops what a hand-built JSON body can't carry
+# (quotes, backslashes, control characters) and trims spaces.
+alias_clean() {
+	printf '%s' "$1" | tr -d '\000-\037\177"\\' | sed 's/^ *//; s/ *$//'
+}
+
+# alias_fits <text>: at most ALIAS_MAX_CHARS characters, the Manager's
+# limit (a longer one would make it refuse the whole heartbeat). Counts
+# UTF-8 characters, not bytes: continuation bytes are left out.
+alias_fits() {
+	[ "$(printf '%s' "$1" | tr -d '\200-\277' | wc -c)" -le "$ALIAS_MAX_CHARS" ]
+}
+
 # From the settings cache, not a uci call: this runs on every request.
 LAN_IFACE="${_s_lan_ifname_override:-br-lan}"

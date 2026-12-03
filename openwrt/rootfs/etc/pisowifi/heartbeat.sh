@@ -3,7 +3,8 @@
 # tells ChromeFi Manager this router is alive, with a short status report
 # (device-status.sh: uptime, load, memory, WAN, clients...), and carries
 # out what the manager asks back. Today that's only "update to the latest
-# firmware", sent when the owner or an admin presses "Update now".
+# firmware", sent when the owner or an admin presses "Update now" - and
+# the machine's alias, both ways (alias_sync below).
 #
 # Only for an activated router: its license key + MAC pair is what
 # authenticates it, the same as license-check.sh. The update runs the
@@ -53,17 +54,50 @@ flock -n 9 || exit 0
 
 wan_is_up || exit 1
 
+# The machine's alias goes both ways. Renamed here (System page,
+# machine-alias): machine_alias_dirty=1 and the next heartbeat carries it.
+# Renamed in ChromeFi Manager: every answer carries the Manager's alias,
+# and the router takes it unless it has a rename of its own still unsent.
+# A rename made while a heartbeat is out wins over that heartbeat's answer:
+# the flag is read again after it, and stays set until the Manager echoes
+# this router's own value.
+alias_sync() {
+	[ "$(printf '%s' "$1" | jsonfilter -t '@.alias' 2>/dev/null)" = "string" ] || return 0
+	_as_remote="$(alias_clean "$(printf '%s' "$1" | jsonfilter -e '@.alias')")"
+	alias_fits "$_as_remote" || return 0
+	_as_local="$(uci -q get pisowifi.settings.machine_alias)"
+	if [ "$(uci -q get pisowifi.settings.machine_alias_dirty)" = "1" ]; then
+		[ "$_as_remote" = "$_as_local" ] || return 0
+		uci set pisowifi.settings.machine_alias_dirty='0'
+	else
+		[ "$_as_remote" = "$_as_local" ] && return 0
+		uci set pisowifi.settings.machine_alias="$_as_remote"
+		logger -t chromefi-heartbeat "machine renamed in ChromeFi Manager"
+	fi
+	uci commit pisowifi
+}
+
 # heartbeat_post: sends the heartbeat; prints the firmware version the
 # manager wants this router on now, or nothing. Fails on no answer.
 heartbeat_post() {
 	_hb_err=""
 	[ -f "$HEARTBEAT_ERROR_FILE" ] && read -r _hb_err < "$HEARTBEAT_ERROR_FILE"
 	_hb_err="$(printf '%s' "$_hb_err" | tr -cd 'A-Za-z0-9 ._,:;()/+-' | cut -c1-200)"
-	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"}"
+	_hb_alias=""
+	if [ "$(uci -q get pisowifi.settings.machine_alias_dirty)" = "1" ]; then
+		_hb_alias="$(alias_clean "$(uci -q get pisowifi.settings.machine_alias)")"
+		if alias_fits "$_hb_alias"; then
+			_hb_alias=",\"alias\":\"$_hb_alias\""
+		else
+			_hb_alias=""
+		fi
+	fi
+	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias}"
 	_hb_resp="$(curl -sf -m 15 -X POST -H 'Content-Type: application/json' -d "$_hb_body" \
 		"${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
 	# Delivered: the manager has the error now.
 	[ -n "$_hb_err" ] && rm -f "$HEARTBEAT_ERROR_FILE"
+	alias_sync "$_hb_resp" >/dev/null 2>&1
 	printf '%s' "$_hb_resp" | jsonfilter -e '@.update.version' 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
 }
 

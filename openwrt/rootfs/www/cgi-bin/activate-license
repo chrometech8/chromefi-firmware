@@ -1,8 +1,10 @@
 #!/bin/sh
-# Admin: POST {"license_key":"...","username":"...","password":"..."} -
-# verifies the license + ChromeFi Manager account against
+# Admin: POST {"license_key":"...","username":"...","password":"...",
+# "alias":"..."} - verifies the license + ChromeFi Manager account against
 # LICENSE_SERVER_URL's /activate/ endpoint and, if valid, marks this
-# device's license active locally.
+# device's license active locally. The alias (optional) names the machine
+# in ChromeFi Manager; left blank, the Manager keeps the name it has, and
+# either way the router takes the Manager's answer as its own.
 
 . /etc/pisowifi/admin-common.sh
 require_admin_auth
@@ -19,10 +21,12 @@ field_str() { echo "$body" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p"; }
 license_key="$(field_str license_key)"
 username="$(field_str username)"
 password="$(field_str password)"
+alias="$(alias_clean "$(field_str alias)")"
 
 [ -z "$license_key" ] && fail "License key is required."
 [ -z "$username" ] && fail "Username is required."
 [ -z "$password" ] && fail "Password is required."
+alias_fits "$alias" || fail "The alias can be up to $ALIAS_MAX_CHARS characters."
 
 command -v curl >/dev/null 2>&1 || fail "curl is not installed on this router - install it first (opkg install curl)."
 
@@ -39,7 +43,7 @@ json_escape() {
 	echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
-post_body="{\"license_key\":\"$(json_escape "$license_key")\",\"device_id\":\"$(json_escape "$device_mac")\",\"email\":\"$(json_escape "$username")\",\"password\":\"$(json_escape "$password")\"}"
+post_body="{\"license_key\":\"$(json_escape "$license_key")\",\"device_id\":\"$(json_escape "$device_mac")\",\"email\":\"$(json_escape "$username")\",\"password\":\"$(json_escape "$password")\",\"alias\":\"$alias\"}"
 
 resp="$(curl -s -m 15 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/activate/" 2>/dev/null)"
 
@@ -52,6 +56,16 @@ if [ "$valid" = "true" ]; then
 	uci set pisowifi.settings.license_key="$license_key"
 	uci set pisowifi.settings.license_status="active"
 	uci set pisowifi.settings.license_last_checked_at="$(now)"
+	# An older Manager doesn't answer with one: keep what was typed.
+	if [ "$(printf '%s' "$resp" | jsonfilter -t '@.alias' 2>/dev/null)" = "string" ]; then
+		alias="$(alias_clean "$(printf '%s' "$resp" | jsonfilter -e '@.alias')")"
+		alias_fits "$alias" || alias=""
+		uci set pisowifi.settings.machine_alias="$alias"
+		uci set pisowifi.settings.machine_alias_dirty='0'
+	elif [ -n "$alias" ]; then
+		uci set pisowifi.settings.machine_alias="$alias"
+		uci set pisowifi.settings.machine_alias_dirty='1'
+	fi
 	uci commit pisowifi
 	json_header
 	echo '{"status":"ok"}'

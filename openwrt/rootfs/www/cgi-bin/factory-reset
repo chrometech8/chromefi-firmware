@@ -36,7 +36,8 @@ echo "$body" | grep -q '"keep_license" *: *false' && keep=0
 
 KEEP_KEYS="license_status license_key license_trial_started_at license_trial_device_mac
 license_trial_seal license_trial_synced license_last_checked_at
-shared_secret esp32_ip esp32_mac esp32_coin_pin esp32_relay_pin coinslot_enabled"
+shared_secret esp32_ip esp32_mac esp32_coin_pin esp32_relay_pin coinslot_enabled
+machine_alias machine_alias_dirty"
 
 archive=/tmp/chromefi-reset.tgz
 rm -f "$archive"

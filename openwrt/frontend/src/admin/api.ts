@@ -142,6 +142,23 @@ export type LicenseStatus = {
   license_key: string
   device_mac: string
   last_checked_at: number | null
+  /** This machine's name in ChromeFi Manager, synced both ways by the heartbeat. */
+  alias: string
+  /** Renamed here, not yet confirmed by ChromeFi Manager. */
+  alias_pending: boolean
+}
+
+/** Same limits as ChromeFi Manager: the router builds its JSON by hand. */
+export const ALIAS_MAX_LENGTH = 60
+export function aliasError(alias: string): string | undefined {
+  const chars = [...alias]
+  if (chars.length > ALIAS_MAX_LENGTH) return `Up to ${ALIAS_MAX_LENGTH} characters.`
+  const forbidden = (ch: string) => {
+    const code = ch.charCodeAt(0)
+    return ch === '"' || ch === '\\' || code < 0x20 || code === 0x7f
+  }
+  if (chars.some(forbidden)) return 'No quotes or backslashes.'
+  return undefined
 }
 
 export const login = (password: string) => apiJson<{}>(apiPost('login', { password }))
@@ -429,14 +446,16 @@ export const generateVouchers = (seconds: number, count: number, mbps: number, p
 export const revokeVoucher = (code: string) => apiJson<{}>(apiPost('vouchers', { action: 'revoke', code }))
 
 export const getLicenseStatus = () => apiJson<LicenseStatus>(apiGet('license-status'))
-export const activateLicense = (fields: { licenseKey: string; username: string; password: string }) =>
+export const activateLicense = (fields: { licenseKey: string; username: string; password: string; alias: string }) =>
   apiJson<{}>(
     apiPost('activate-license', {
       license_key: fields.licenseKey,
       username: fields.username,
       password: fields.password,
+      alias: fields.alias,
     }),
   )
+export const setMachineAlias = (alias: string) => apiJson<{ alias: string }>(apiPost('machine-alias', { alias }))
 
 export type FirmwareUpdateCheck = {
   currentVersion: string

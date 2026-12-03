@@ -1,0 +1,34 @@
+#!/bin/sh
+# Admin: POST {"alias":"..."} - renames this machine. ChromeFi Manager
+# gets the new name from the next heartbeat, sent right away from here;
+# a rename made in the Manager comes back the same way (heartbeat.sh,
+# alias_sync). Blank clears it.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+[ "$REQUEST_METHOD" = "POST" ] || fail "POST only"
+
+cfg_read license_key license_key
+[ -n "$license_key" ] || fail "Activate a license first: the alias is this machine's name in ChromeFi Manager."
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+alias="$(alias_clean "$(echo "$body" | sed -n 's/.*"alias" *: *"\([^"]*\)".*/\1/p')")"
+alias_fits "$alias" || fail "The alias can be up to $ALIAS_MAX_CHARS characters."
+
+uci set pisowifi.settings.machine_alias="$alias"
+uci set pisowifi.settings.machine_alias_dirty='1'
+uci commit pisowifi
+
+# Don't wait for the cron slot. If a heartbeat is already running this one
+# steps aside (its lock), and the next one carries the rename.
+( /bin/sh /etc/pisowifi/heartbeat.sh --now ) >/dev/null 2>&1 </dev/null &
+
+json_header
+printf '{"status":"ok","alias":"%s"}\n' "$alias"
