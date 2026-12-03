@@ -1,5 +1,9 @@
 #!/bin/sh
-# Called only by the ESP32 coin controller: ?amount=<pesos>&secret=<shared_secret>
+# Called only by the ESP32 coin controller:
+#   ?amount=<pesos>&secret=<shared_secret>[&seq=<id>]
+# seq (ESP32 firmware that sends it) makes retries safe: the ESP32 resends
+# the same id when it never got an answer, and an id already credited is
+# acknowledged again without crediting the coin a second time.
 # Authenticated by the shared secret alone - see esp32_mark_seen's own
 # comment (cgi-common.sh) for why the configured Reserved IP is no longer
 # a hard gate here, just a best-effort hint kept in sync FROM this same
@@ -36,6 +40,20 @@ case "$amount" in
 		;;
 esac
 
+# A retry of a coin batch already credited (the ESP32 lost our reply):
+# answer ok again, credit nothing. RAM only - one short line.
+seq="$(qs_get seq)"
+case "$seq" in *[!0-9A-Za-z-]*) seq="" ;; esac
+LAST_SEQ_FILE="$STATE_DIR/last_credit_seq"
+if [ -n "$seq" ] && [ -f "$LAST_SEQ_FILE" ]; then
+	read -r last_seq last_mac < "$LAST_SEQ_FILE"
+	if [ "$seq" = "$last_seq" ]; then
+		printf '{"status":"ok","mac":"%s","amount":%s,"duplicate":1}
+' "$last_mac" "$amount"
+		exit 0
+	fi
+fi
+
 if [ ! -f "$PENDING_FILE" ]; then
 	echo '{"status":"error","message":"no pending claim - coin not credited"}'
 	exit 0
@@ -61,7 +79,16 @@ fi
 set -- $(coin_value_now "$amount")
 added="$1"
 campaign="$2"
+# Marked as seen just before crediting: a retry arriving after this point
+# is a duplicate; one rejected above (no claim, expired...) was never marked.
+[ -n "$seq" ] && echo "$seq $mac" > "$LAST_SEQ_FILE"
 echo "$amount $added $campaign" >> "$PENDING_COINS_FILE"
+# Bumped on every accepted coin batch - read by cgi-bin/coin-seq, which the
+# Insert Coins screen polls twice a second to react to a coin at once.
+coin_seq=0
+[ -f "$COIN_SEQ_FILE" ] && read -r coin_seq < "$COIN_SEQ_FILE"
+case "$coin_seq" in ''|*[!0-9]*) coin_seq=0 ;; esac
+echo $(( coin_seq + 1 )) > "$COIN_SEQ_FILE"
 
 # Logged for the admin dashboard's transaction history immediately - this
 # coin's value is a fact the moment it's accepted, independent of whether

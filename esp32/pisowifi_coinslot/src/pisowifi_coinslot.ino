@@ -3,6 +3,11 @@
 #include <Preferences.h>
 #include "config.h"
 
+// Declared up here, before the prototypes the .ino preprocessor generates.
+// Outcome of one credit attempt. Only NO_ANSWER is retried: the router
+// replying with an error (claim expired, coinslot disabled...) is final.
+enum CreditResult { CREDIT_OK, CREDIT_REJECTED, CREDIT_NO_ANSWER };
+
 // Runtime config, loaded from NVS (namespace "pwcfg") and falling back to
 // the compile-time defaults in config.h. This lets the ChromeFi Flasher
 // provision router/pin settings per device over serial without needing to
@@ -19,6 +24,8 @@ int cfgCoinPin, cfgRelayPin;
 
 volatile uint32_t pulseCount = 0;
 volatile uint32_t lastPulseMs = 0;
+volatile uint32_t pulseStartUs = 0;   // when the line went LOW (0 = not in a pulse)
+volatile uint32_t ignorePulsesUntilMs = 0;
 portMUX_TYPE muxPulse = portMUX_INITIALIZER_UNLOCKED;
 
 String serialLineBuf;
@@ -32,16 +39,40 @@ uint32_t lastWifiAttemptMs = 0;
 // or button on this board, so the ESP32 never decides this on its own.
 bool relayEnergized = false;
 
+// Runs on both edges. A pulse is counted on its rising edge, and only if
+// the line was LOW for a plausible pulse length (PULSE_MIN_MS..PULSE_MAX_MS
+// in config.h) - noise spikes and contact bounce are far shorter and are
+// dropped, so they can no longer add phantom pesos. Bounce inside a real
+// pulse just restarts the measurement, which still ends well above the
+// minimum.
 void IRAM_ATTR onCoinPulse() {
+  uint32_t nowUs = micros();
   portENTER_CRITICAL_ISR(&muxPulse);
-  pulseCount++;
-  lastPulseMs = millis();
+  if (digitalRead(cfgCoinPin) == LOW) {
+    pulseStartUs = nowUs ? nowUs : 1;
+  } else if (pulseStartUs) {
+    uint32_t widthUs = nowUs - pulseStartUs;
+    pulseStartUs = 0;
+    uint32_t nowMs = millis();
+    if (widthUs >= PULSE_MIN_MS * 1000UL && widthUs <= PULSE_MAX_MS * 1000UL &&
+        (int32_t)(nowMs - ignorePulsesUntilMs) >= 0) {
+      pulseCount++;
+      lastPulseMs = nowMs;
+    }
+  }
   portEXIT_CRITICAL_ISR(&muxPulse);
 }
 
 void setRelay(bool energize) {
   if (energize == relayEnergized) return;
   relayEnergized = energize;
+  if (energize) {
+    // The acceptor is about to power up: skip its start-up glitch.
+    portENTER_CRITICAL(&muxPulse);
+    ignorePulsesUntilMs = millis() + POWER_UP_IGNORE_MS;
+    pulseStartUs = 0;
+    portEXIT_CRITICAL(&muxPulse);
+  }
   digitalWrite(cfgRelayPin, energize ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
   Serial.println(energize ? "relay: ON (coinslot powered)" : "relay: OFF (coinslot unpowered)");
 }
@@ -288,20 +319,60 @@ void pollEsp32State() {
   ESP.restart();
 }
 
-bool sendCredit(uint32_t pesos) {
-  if (WiFi.status() != WL_CONNECTED) return false;
+CreditResult sendCredit(uint32_t pesos, const String &seq) {
+  if (WiFi.status() != WL_CONNECTED) return CREDIT_NO_ANSWER;
 
   HTTPClient http;
   String url = String("http://") + routerHost() + ":" + cfgPort +
-                "/cgi-bin/credit?amount=" + pesos + "&secret=" + cfgSecret;
+                "/cgi-bin/credit?amount=" + pesos + "&secret=" + cfgSecret + "&seq=" + seq;
 
   http.begin(url);
+  http.setConnectTimeout(2000);
+  http.setTimeout(4000);
   int code = http.GET();
-  String resp = http.getString();
+  String resp = code > 0 ? http.getString() : String();
   http.end();
 
-  Serial.printf("credit amount=%u -> HTTP %d: %s\n", pesos, code, resp.c_str());
-  return code == 200 && resp.indexOf("\"status\":\"ok\"") >= 0;
+  Serial.printf("credit amount=%u seq=%s -> HTTP %d: %s\n", pesos, seq.c_str(), code, resp.c_str());
+  if (code != 200) return CREDIT_NO_ANSWER;
+  return resp.indexOf("\"status\":\"ok\"") >= 0 ? CREDIT_OK : CREDIT_REJECTED;
+}
+
+// The coin batch being delivered to the router. Kept until the router
+// answers (or CREDIT_RETRY_WINDOW_MS passes), retried with the SAME seq so
+// a reply lost on the WiFi can never credit the coins twice. Coins that
+// arrive meanwhile keep counting in pulseCount and go out as the next batch.
+struct PendingCredit {
+  bool active = false;
+  uint32_t pesos = 0;
+  String seq;
+  uint32_t firstTryMs = 0;
+  uint32_t nextTryMs = 0;
+  uint8_t tries = 0;
+} pendingCredit;
+uint32_t creditSeqBoot = 0; // random per boot, so ids never repeat across restarts
+uint32_t creditSeqCounter = 0;
+
+void serviceCredit() {
+  if (!pendingCredit.active) return;
+  uint32_t now = millis();
+  if ((int32_t)(now - pendingCredit.nextTryMs) < 0) return;
+
+  CreditResult r = sendCredit(pendingCredit.pesos, pendingCredit.seq);
+  pendingCredit.tries++;
+  if (r != CREDIT_NO_ANSWER) {
+    if (r == CREDIT_REJECTED) Serial.printf("credit %s rejected by router - not retrying\n", pendingCredit.seq.c_str());
+    pendingCredit.active = false;
+    return;
+  }
+  if (millis() - pendingCredit.firstTryMs > CREDIT_RETRY_WINDOW_MS) {
+    Serial.printf("credit %s: no answer for %us - giving up on %u peso(s)\n", pendingCredit.seq.c_str(),
+                  (unsigned)(CREDIT_RETRY_WINDOW_MS / 1000), pendingCredit.pesos);
+    pendingCredit.active = false;
+    return;
+  }
+  // Quick first retries (a single dropped packet), then back off.
+  pendingCredit.nextTryMs = millis() + (pendingCredit.tries < 3 ? 300 : 1500);
 }
 
 void setup() {
@@ -331,7 +402,8 @@ void setup() {
   pinMode(cfgCoinPin, INPUT_PULLUP);
   pinMode(cfgRelayPin, OUTPUT);
   digitalWrite(cfgRelayPin, RELAY_INACTIVE_LEVEL); // coinslot starts unpowered
-  attachInterrupt(digitalPinToInterrupt(cfgCoinPin), onCoinPulse, FALLING);
+  creditSeqBoot = esp_random();
+  attachInterrupt(digitalPinToInterrupt(cfgCoinPin), onCoinPulse, CHANGE);
 
   Serial.println("READY");
   Serial.printf("CFG_CUR:%s|%u|coin=%d|relay=%d\n", cfgHost.c_str(), cfgPort, cfgCoinPin, cfgRelayPin);
@@ -348,7 +420,10 @@ void loop() {
   since = millis() - lastPulseMs;
   portEXIT_CRITICAL(&muxPulse);
 
-  if (count > 0 && since > PULSE_TIMEOUT_MS) {
+  // A finished coin train goes out as one batch - unless the previous
+  // batch is still being delivered, in which case these pulses wait (still
+  // counted) and become the next batch.
+  if (count > 0 && since > PULSE_TIMEOUT_MS && !pendingCredit.active) {
     portENTER_CRITICAL(&muxPulse);
     uint32_t pesos = pulseCount;
     pulseCount = 0;
@@ -360,16 +435,18 @@ void loop() {
       // but discard anything that arrives anyway rather than crediting it.
       Serial.printf("ignored %u pulse(s): coinslot not active\n", pesos);
     } else {
-      bool ok = false;
-      for (int attempt = 0; attempt < 3 && !ok; attempt++) {
-        ok = sendCredit(pesos);
-        if (!ok) delay(500);
-      }
-      // No local relay-extend on success needed any more: the router's
-      // own credit.cgi already re-activates the relay window itself, and
-      // the next poll (<=2s away) will pick that up.
+      pendingCredit.active = true;
+      pendingCredit.pesos = pesos;
+      pendingCredit.seq = String(creditSeqBoot, HEX) + "-" + String(++creditSeqCounter);
+      pendingCredit.firstTryMs = millis();
+      pendingCredit.nextTryMs = 0;
+      pendingCredit.tries = 0;
+      // No local relay-extend on success needed: the router's own
+      // credit.cgi re-activates the relay window itself, and the next
+      // poll (<=2s away) picks that up.
     }
   }
+  serviceCredit();
 
-  delay(20);
+  delay(5);
 }

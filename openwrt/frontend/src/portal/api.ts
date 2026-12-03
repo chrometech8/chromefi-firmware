@@ -23,15 +23,14 @@ export type PortalStatus = {
   coin_pesos: number
   /** Pesos paid into the session running now (0 if none, or a voucher-only session). */
   session_pesos: number
-  /** This device's download/upload byte counters while online (0 otherwise),
-   * for working out live speed between polls. */
-  rx_bytes: number
-  tx_bytes: number
 }
 
 export type PortalRate = { amount: number; minutes: number; mbps: number }
 
 export const getStatus = () => apiJson<PortalStatus>(apiGet('status'))
+/** Count of coin batches the router has accepted (since boot). Tiny and
+ * cheap - polled fast on the Insert Coins screen to react to a coin at once. */
+export const getCoinSeq = () => apiGet('coin-seq').then((r) => r.json() as Promise<{ seq: number }>)
 /** A promo running now: minutes per coin instead of the rate; until is
  * "HH:MM" router time, '' when it runs all day. */
 export type PortalPromo = {

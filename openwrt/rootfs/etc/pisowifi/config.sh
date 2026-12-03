@@ -126,6 +126,9 @@ RELAY_ACTIVE_FILE="$STATE_DIR/relay_active"
 # claim window lapses without the customer confirming (see
 # activate-coinslot).
 PENDING_COINS_FILE="$STATE_DIR/pending_coins"
+# Count of coin batches accepted since boot, bumped by credit.cgi. Must match
+# the path hard-coded in cgi-bin/coin-seq (which skips this file for speed).
+COIN_SEQ_FILE="$STATE_DIR/coin_seq"
 
 # Earnings/vouchers - persistent (part of the overlay), survives reboot.
 DATA_DIR="/etc/pisowifi/data"

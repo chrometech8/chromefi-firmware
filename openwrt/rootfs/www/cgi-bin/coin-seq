@@ -1,0 +1,13 @@
+#!/bin/sh
+# Polled about twice a second by the portal's Insert Coins screen, only
+# while that screen is open, so a coin shows (and chimes) the moment the
+# ESP32 reports it. Kept as cheap as a CGI can be: it sources nothing (no
+# config, no license) and just reads one RAM counter, bumped by credit.cgi
+# on every accepted coin batch (COIN_SEQ_FILE in config.sh - same path).
+# The counter is not sensitive: it says only that some coin was accepted.
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+seq=0
+[ -f /tmp/pisowifi/coin_seq ] && read -r seq < /tmp/pisowifi/coin_seq
+case "$seq" in '' | *[!0-9]*) seq=0 ;; esac
+printf '{"seq":%s}\n' "$seq"

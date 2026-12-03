@@ -4,6 +4,7 @@ import defaultBgImage from '../assets/chromefi-bg.jpg'
 import coinslotLoadingGif from '../assets/coinslot-loading.gif'
 import countdownAlarmMp3 from '../assets/countdown-alarm.mp3'
 import countdownExpiredMp3 from '../assets/countdown-expired.mp3'
+import insertCoinsMp3 from '../assets/insert-coins.mp3'
 import landingMusicMp3 from '../assets/landing-music.mp3'
 import machineOfflineMp3 from '../assets/machine-offline.mp3'
 import { ApiError } from '../api.ts'
@@ -13,13 +14,14 @@ import { decodeQrPhoto, inSignInWindow, voucherCodeFromQr } from './scanQr.ts'
 // Fixed for the life of the page, so computed once rather than per render.
 const signInWindow = inSignInWindow()
 import { CameraIcon, CoinIcon, LayersIcon, PauseIcon, PlayIcon, SpeakerIcon, TicketIcon } from './icons.tsx'
-import { ActionTile, ConnectionCard, FitImage, useImageRatios, PackagesCard, PromoCarousel, packageRows, type LiveSpeed } from './landing.tsx'
+import { ActionTile, ConnectionCard, FitImage, useImageRatios, PackagesCard, PromoCarousel, packageRows } from './landing.tsx'
 import { Panel, Pill, PortalHeader, PortalShell } from './theme.tsx'
 import {
   activateCoinslot,
   claim,
   donePaying,
   getPortalRates,
+  getCoinSeq,
   getStatus,
   pauseSession,
   redeemVoucher,
@@ -251,8 +253,6 @@ export function PortalApp() {
   const [rates, setRates] = useState<PortalRate[]>([])
   const [promos, setPromos] = useState<PortalPromo[]>([])
   const [popular, setPopular] = useState(0)
-  const [speed, setSpeed] = useState<LiveSpeed | null>(null)
-  const lastBytesRef = useRef<{ rx: number; tx: number; at: number } | null>(null)
   // Landing-page background music mute toggle - remembered across visits
   // (same device/browser) so a customer who muted it once doesn't have to
   // mute it again every time they reconnect.
@@ -291,6 +291,23 @@ export function PortalApp() {
   // files was the cause of an audible delay before either one started.
   const landingAudioRef = useRef<HTMLAudioElement | undefined>(undefined)
   const alarmAudioRef = useRef<HTMLAudioElement | undefined>(undefined)
+  // "Coin accepted" chime on the Insert Coins screen. coinCountRef is the
+  // count from the previous poll (null before the first), so coins already
+  // counted when the page loads - e.g. a reload mid-payment - stay silent.
+  const coinSoundRef = useRef<HTMLAudioElement | undefined>(undefined)
+  const coinCountRef = useRef<number | null>(null)
+  const lastChimeAtRef = useRef(0)
+  function playCoinChime() {
+    lastChimeAtRef.current = Date.now()
+    const chime = (coinSoundRef.current ??= createAudio(insertCoinsMp3))
+    if (!chime) return
+    try {
+      chime.currentTime = 0
+    } catch {
+      // not loaded yet: plays from the start anyway
+    }
+    tryPlayAudio(chime)
+  }
   useEffect(() => {
     const landing = createAudio(landingMusicMp3, { loop: true, volume: 0.45 })
     if (landing) landing.muted = musicMuted
@@ -315,9 +332,10 @@ export function PortalApp() {
   // longer slows the page's first load.
   const pageUp = !!status
   useEffect(() => {
-    if (!pageUp || alarmAudioRef.current) return
+    if (!pageUp || (alarmAudioRef.current && coinSoundRef.current)) return
     const t = setTimeout(() => {
       alarmAudioRef.current ??= createAudio(countdownAlarmMp3, { loop: true })
+      coinSoundRef.current ??= createAudio(insertCoinsMp3)
     }, 3000)
     return () => clearTimeout(t)
   }, [pageUp])
@@ -433,7 +451,6 @@ export function PortalApp() {
       }
       inFlight = true
       clearTimeout(timer)
-      const sent = performance.now()
       getStatus()
         .then((s) => {
           setStatus(s)
@@ -443,31 +460,12 @@ export function PortalApp() {
             !!s.coinslot_busy ||
             s.coin_count > 0 ||
             (s.remaining_secs > 0 && s.remaining_secs <= 15)
-          // Live speed: how far this device's byte counters moved since the
-          // last poll. Latency is this poll's round trip to the machine.
-          const gotAt = performance.now()
-          const prev = lastBytesRef.current
-          if (s.remaining_secs > 0 && prev && s.rx_bytes >= prev.rx && s.tx_bytes >= prev.tx && gotAt > prev.at) {
-            const dt = (gotAt - prev.at) / 1000
-            const next = {
-              downMbps: ((s.rx_bytes - prev.rx) * 8) / dt / 1e6,
-              upMbps: ((s.tx_bytes - prev.tx) * 8) / dt / 1e6,
-              latencyMs: gotAt - sent,
-            }
-            // Lightly smoothed, so the numbers don't jump around every 2s.
-            setSpeed((old) =>
-              old
-                ? {
-                    downMbps: old.downMbps * 0.4 + next.downMbps * 0.6,
-                    upMbps: old.upMbps * 0.4 + next.upMbps * 0.6,
-                    latencyMs: old.latencyMs * 0.5 + next.latencyMs * 0.5,
-                  }
-                : next,
-            )
-          } else if (s.remaining_secs <= 0) {
-            setSpeed(null)
-          }
-          lastBytesRef.current = s.remaining_secs > 0 ? { rx: s.rx_bytes, tx: s.tx_bytes, at: gotAt } : null
+          // Fallback chime: the fast coin-seq watcher below normally chimes
+          // first (and then asks for this poll), so this only fires if it
+          // didn't in the last few seconds.
+          const prevCoins = coinCountRef.current
+          if (prevCoins !== null && s.coin_count > prevCoins && Date.now() - lastChimeAtRef.current > 3000) playCoinChime()
+          coinCountRef.current = s.coin_count
           // The server's figure is already a little stale by the time it
           // arrives (network latency), so only resync the anchor when it
           // actually disagrees with what we've been predicting locally -
@@ -562,6 +560,40 @@ export function PortalApp() {
   // on every page load and sets the same "pending" record this reads,
   // completely independent of whether Insert Coins was ever tapped.
   const myTurn = !!status?.relay_active && !!status?.awaiting_payment
+
+  // While this customer is paying, watch the router's coin counter twice a
+  // second (a one-line RAM read, see cgi-bin/coin-seq) instead of waiting
+  // up to 2s for the next status poll: a coin chimes as soon as the ESP32
+  // reports it, and a full status refresh is fetched right away for the
+  // new count and time. Stops the moment the Insert Coins screen closes.
+  useEffect(() => {
+    if (!myTurn) return
+    let stopped = false
+    let last: number | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = () => {
+      getCoinSeq()
+        .then(({ seq }) => {
+          if (stopped) return
+          if (last !== null && seq > last) {
+            playCoinChime()
+            pollNowRef.current()
+          }
+          last = seq
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stopped) timer = setTimeout(tick, 500)
+        })
+    }
+    tick()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+    // playCoinChime only touches refs; restarting on it would reset 'last'.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myTurn])
   const portalTitle = status?.portal_title ?? 'ChromeFi PisoWifi'
   const theme = getTheme(status?.theme)
   // Vendo-owner-uploaded landing page header image - only ever behind the
@@ -867,7 +899,6 @@ export function PortalApp() {
           pausedSecs={status?.paused_remaining_secs ?? 0}
           sessionPesos={status?.session_pesos ?? 0}
           mbps={status?.mbps ?? 0}
-          speed={speed}
           ip={status?.ip ?? ''}
           mac={status?.mac ?? ''}
           theme={theme}

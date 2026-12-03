@@ -63,3 +63,22 @@
 // finished and the total is sent to the router. Matches common CH-926
 // style acceptors (one clean pulse per coin, ~80-120ms pulse width).
 #define PULSE_TIMEOUT_MS 400
+
+// Pulse filter: a pulse counts only if the line stays LOW at least
+// PULSE_MIN_MS and at most PULSE_MAX_MS. Electrical noise (relay switching,
+// a motor nearby) and contact bounce are microseconds to a few ms long, so
+// they never count as pesos; a line held low for longer (acceptor losing
+// power, a loose wire) doesn't either. Real pulses (~20ms on fast-mode
+// acceptors, ~80-120ms on the usual CH-926 setting) sit well inside.
+#define PULSE_MIN_MS 12
+#define PULSE_MAX_MS 400
+
+// Many acceptors emit a stray pulse while powering up. Pulses in the first
+// POWER_UP_IGNORE_MS after the relay switches the acceptor on are dropped.
+#define POWER_UP_IGNORE_MS 500
+
+// How long to keep retrying a coin credit the router never answered (WiFi
+// blip, router busy) before giving up. Retries are safe: each batch carries
+// a sequence id the router credits only once. Well inside the router's own
+// claim window (90s by default).
+#define CREDIT_RETRY_WINDOW_MS 30000

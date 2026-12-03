@@ -1,10 +1,11 @@
 // Building blocks of the portal landing page (PortalApp lays them out):
 // the connection card, action tiles, WiFi packages list and promo carousel.
-// Only real data is shown: speeds come from this device's own counters,
-// prices from the admin's rates and running campaigns.
+// Only real data is shown: speeds come from an on-demand speed test the
+// customer runs (speedtest.ts), prices from the admin's rates and campaigns.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Theme } from '../themes.ts'
 import { promoImageUrl, type PortalPromo, type PortalRate } from './api.ts'
+import { runSpeedTest, type SpeedProgress, type SpeedResult } from './speedtest.ts'
 import { ArrowDownIcon, ArrowUpIcon, ChevronIcon, ClockIcon, GaugeIcon, GiftIcon, PauseIcon, WifiIcon, WifiOffIcon } from './icons.tsx'
 
 /** "22:00" -> "10:00 PM". */
@@ -34,8 +35,6 @@ export const cardClass =
 
 // --- connection card ----------------------------------------------------------
 
-export type LiveSpeed = { downMbps: number; upMbps: number; latencyMs: number }
-
 export function ConnectionCard({
   connected,
   paused,
@@ -43,7 +42,6 @@ export function ConnectionCard({
   pausedSecs,
   sessionPesos,
   mbps,
-  speed,
   ip,
   mac,
   theme,
@@ -54,7 +52,6 @@ export function ConnectionCard({
   pausedSecs: number
   sessionPesos: number
   mbps: number
-  speed: LiveSpeed | null
   ip: string
   mac: string
   theme: Theme
@@ -66,7 +63,6 @@ export function ConnectionCard({
     : paused
       ? 'Your time is saved. Resume within 30 days.'
       : 'Insert coins or use a voucher to get online'
-  const fmt = (v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(1))
 
   return (
     <div className={cardClass + ' p-4'} style={{ borderColor: `${tone}55` }}>
@@ -96,13 +92,7 @@ export function ConnectionCard({
         )}
       </div>
 
-      {connected && (
-        <div className="mt-4 grid grid-cols-3 divide-x divide-white/10 rounded-[14px] border border-white/10 bg-black/20 py-2 text-center">
-          <Stat icon={<ArrowDownIcon className="size-[14px]" />} color={theme.accent} label="Download" value={speed ? `${fmt(speed.downMbps)}` : '–'} unit="Mbps" />
-          <Stat icon={<ArrowUpIcon className="size-[14px]" />} color={theme.accent2} label="Upload" value={speed ? `${fmt(speed.upMbps)}` : '–'} unit="Mbps" />
-          <Stat icon={<GaugeIcon className="size-[14px]" />} color="#fbbf24" label="Latency" value={speed ? `${Math.round(speed.latencyMs)}` : '–'} unit="ms" />
-        </div>
-      )}
+      {connected && <SpeedTestDropdown theme={theme} planMbps={mbps} />}
 
       <div className="mt-3 flex justify-between gap-2 font-mono text-[11px] text-white/40">
         <span className="truncate">IP {ip || '-'}</span>
@@ -112,9 +102,131 @@ export function ConnectionCard({
   )
 }
 
-function Stat({ icon, color, label, value, unit }: { icon: ReactNode; color: string; label: string; value: string; unit: string }) {
+// --- speed test dropdown ---------------------------------------------------------
+
+const SPEED_KEY = 'chromefi_speedtest'
+type SpeedState =
+  | { status: 'idle' }
+  | { status: 'running'; progress: SpeedProgress }
+  | { status: 'done'; result: SpeedResult }
+  | { status: 'error' }
+
+function savedResult(): SpeedState {
+  try {
+    const r = JSON.parse(sessionStorage.getItem(SPEED_KEY) ?? 'null') as SpeedResult | null
+    if (r && typeof r.downMbps === 'number') return { status: 'done', result: r }
+  } catch {
+    // no storage (private mode, some sign-in windows): start fresh
+  }
+  return { status: 'idle' }
+}
+
+function ago(at: number) {
+  const s = Math.round((Date.now() - at) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  return `${Math.round(s / 3600)} hr ago`
+}
+
+/** Closed by default: nothing is measured until the customer opens it, so
+ * phones never load the shared line on their own. Opening runs one test (or
+ * shows the last result from this visit); closing stops a test mid-way. */
+function SpeedTestDropdown({ theme, planMbps }: { theme: Theme; planMbps: number }) {
+  const [open, setOpen] = useState(false)
+  const [state, setState] = useState<SpeedState>(savedResult)
+  const ctrlRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => ctrlRef.current?.abort(), [])
+
+  function start() {
+    ctrlRef.current?.abort()
+    const ctrl = new AbortController()
+    ctrlRef.current = ctrl
+    setState({ status: 'running', progress: { phase: 'ping' } })
+    runSpeedTest((progress) => !ctrl.signal.aborted && setState({ status: 'running', progress }), ctrl.signal)
+      .then((result) => {
+        setState({ status: 'done', result })
+        try {
+          sessionStorage.setItem(SPEED_KEY, JSON.stringify(result))
+        } catch {
+          // fine: the result just isn't remembered
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setState({ status: 'error' })
+      })
+  }
+
+  function toggle() {
+    if (open) {
+      if (state.status === 'running') {
+        ctrlRef.current?.abort()
+        setState(savedResult())
+      }
+      setOpen(false)
+      return
+    }
+    setOpen(true)
+    if (state.status !== 'done') start()
+  }
+
+  const fmt = (v: number | undefined) => (v === undefined ? '–' : v >= 10 ? v.toFixed(0) : v.toFixed(1))
+  const running = state.status === 'running'
+  const p = running ? state.progress : state.status === 'done' ? { ...state.result, phase: null } : null
+  const phaseLabel = running
+    ? { ping: 'Checking latency…', download: 'Testing download…', upload: 'Testing upload…' }[state.progress.phase]
+    : null
+
   return (
-    <div className="flex flex-col items-center px-1" title={label === 'Latency' ? 'Round trip to the WiFi machine' : `Your ${label.toLowerCase()} speed right now`}>
+    <div className="mt-4 overflow-hidden rounded-[14px] border border-white/10 bg-black/20">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm font-bold text-white transition hover:bg-white/5"
+      >
+        <span className="flex items-center gap-2">
+          <GaugeIcon className="size-[16px]" />
+          Test Speed Now
+        </span>
+        <span className="flex items-center gap-2 text-[12px] font-semibold text-white/50">
+          {!open && state.status === 'done' && (
+            <span className="font-mono">
+              ↓{fmt(state.result.downMbps)} ↑{fmt(state.result.upMbps)} Mbps
+            </span>
+          )}
+          <ChevronIcon className={`size-[14px] transition-transform ${open ? '-rotate-90' : 'rotate-90'}`} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="border-t border-white/10 px-2 pt-2 pb-3">
+          <div className="grid grid-cols-3 divide-x divide-white/10 text-center">
+            <Stat icon={<ArrowDownIcon className="size-[14px]" />} color={theme.accent} label="Download" value={fmt(p?.downMbps)} unit="Mbps" active={running && state.progress.phase === 'download'} />
+            <Stat icon={<ArrowUpIcon className="size-[14px]" />} color={theme.accent2} label="Upload" value={fmt(p?.upMbps)} unit="Mbps" active={running && state.progress.phase === 'upload'} />
+            <Stat icon={<GaugeIcon className="size-[14px]" />} color="#fbbf24" label="Latency" value={p?.pingMs === undefined ? '–' : String(Math.round(p.pingMs))} unit="ms" active={running && state.progress.phase === 'ping'} />
+          </div>
+          <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[12px] text-white/60">
+            <span className="min-w-0">
+              {running && phaseLabel}
+              {state.status === 'done' && `Tested ${ago(state.result.at)}${planMbps ? ` · plan up to ${planMbps} Mbps` : ''}`}
+              {state.status === 'error' && <span className="text-rose-300">Couldn’t reach the speed test. Check that you’re online.</span>}
+            </span>
+            {!running && (
+              <button type="button" onClick={start} className="flex-none rounded-full border border-white/20 px-3 py-1 font-semibold text-white transition hover:bg-white/10">
+                {state.status === 'idle' ? 'Start' : 'Test again'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Stat({ icon, color, label, value, unit, active }: { icon: ReactNode; color: string; label: string; value: string; unit: string; active?: boolean }) {
+  return (
+    <div className={`flex flex-col items-center px-1 ${active ? 'animate-pulse' : ''}`} title={label === 'Latency' ? 'Round trip to the internet' : `Your ${label.toLowerCase()} speed`}>
       <span className="flex items-center gap-1 text-[11px] font-semibold tracking-wide text-white/50">
         <span style={{ color }}>{icon}</span>
         {label.toUpperCase()}
