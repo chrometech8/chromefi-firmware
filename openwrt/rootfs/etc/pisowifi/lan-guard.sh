@@ -3,7 +3,7 @@
 # uses. Run from /etc/hotplug.d/iface/30-chromefi-lan-guard every time a
 # non-LAN interface comes up or changes address; safe to run by hand too.
 #
-# Why this exists: the LAN ships as 10.0.0.1/24, but some upstream routers
+# Why this exists: the LAN ships as 10.0.0.1/16, but some upstream routers
 # (ISP modems, other vendos' setups) ALSO hand out 10.0.0.x. With WAN and
 # LAN on the same subnet the kernel can't tell which side a 10.0.0.x reply
 # belongs on - the ESP32's esp32-poll/credit requests get misrouted, so the
@@ -29,8 +29,13 @@
 # covered by that same redirect.
 
 PRIMARY_LAN_IP='10.0.0.1'
-FALLBACK_LAN_IP='172.31.88.1'
-LAN_PREFIX=24
+# .0.1, below the DHCP pool (which starts at host 100 of the network).
+FALLBACK_LAN_IP='172.31.0.1'
+# The fallback of firmware before the LAN became a /16: a unit relocated
+# there is still ours to manage (moved back to 10.0.0.1, or to the new one).
+OLD_FALLBACK_LAN_IP='172.31.88.1'
+LAN_PREFIX=16
+LAN_NETMASK='255.255.0.0'
 
 LOCK_DIR='/tmp/chromefi-lan-guard.lock'
 
@@ -75,15 +80,23 @@ collides_with_upstream() {
 	done
 }
 
-# Same host part, new /24 - e.g. 10.0.0.250 -> 172.31.88.250.
+# Same place in the new LAN_PREFIX network - e.g. with /16,
+# 10.0.1.25 -> 172.31.1.25 (and back). REBASE_PREFIX is the size of the
+# network the address is in now (24 when leaving the old fallback).
 rebase_ip() {
-	echo "${2%.*}.${1##*.}"
+	awk -v ip="$1" -v to="$2" -v p="${REBASE_PREFIX:-$LAN_PREFIX}" '
+		function toint(s,  o) { split(s, o, "."); return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4] }
+		BEGIN {
+			size = 2 ^ (32 - p); t = toint(to)
+			x = t - (t % size) + (toint(ip) % size)
+			printf "%d.%d.%d.%d\n", int(x / 16777216) % 256, int(x / 65536) % 256, int(x / 256) % 256, x % 256
+		}'
 }
 
 run_guard() {
 	current="$(uci -q get network.lan.ipaddr)"
 	case "$current" in
-		"$PRIMARY_LAN_IP"|"$FALLBACK_LAN_IP") ;;
+		"$PRIMARY_LAN_IP"|"$FALLBACK_LAN_IP"|"$OLD_FALLBACK_LAN_IP") ;;
 		*) return 0 ;; # hand-configured - not ours to manage
 	esac
 
@@ -106,8 +119,10 @@ run_guard() {
 		log "no upstream overlap with $PRIMARY_LAN_IP/$LAN_PREFIX any more - moving LAN back from $current to $desired"
 	fi
 
+	REBASE_PREFIX="$LAN_PREFIX"
+	[ "$current" = "$OLD_FALLBACK_LAN_IP" ] && REBASE_PREFIX=24
 	uci set network.lan.ipaddr="$desired"
-	uci set network.lan.netmask='255.255.255.0'
+	uci set network.lan.netmask="$LAN_NETMASK"
 	uci commit network
 
 	# Keep the ESP32's DHCP reservation and the dashboard's Reserved IP on
