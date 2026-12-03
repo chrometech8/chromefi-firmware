@@ -17,16 +17,6 @@ export const PLANS: Partial<Record<ViewKey, Plan>> = {
     summary: 'Billing documents, for owners who bill locations or customers on a schedule.',
     planned: ['Create and send invoices', 'Pending, paid and overdue totals', 'Payment reminders'],
   },
-  nas: {
-    title: 'NAS Management',
-    summary: 'The router’s network setup in one place, for support and troubleshooting.',
-    planned: [
-      'WAN and LAN addresses, gateway and DNS',
-      'DHCP leases and network interfaces',
-      'Captive portal status and diagnostics',
-    ],
-    today: { text: 'Firmware, license, restart and board health are on System.', view: 'system', link: 'Open System' },
-  },
   wallet: {
     title: 'Wallet',
     summary: 'Your ChromeFi account balance, for cloud services and fees.',

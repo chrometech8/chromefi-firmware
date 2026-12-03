@@ -1,0 +1,12 @@
+#!/bin/sh
+# NTP stepped the clock (offset = seconds it moved, + forward): move every
+# session's expiry with it, so customers keep exactly the time they had.
+# Matters most right after a boot, when the router runs on a guessed time
+# (newest file on flash) until NTP syncs - the jump to the real time would
+# otherwise eat everything restored or bought before it.
+[ "$ACTION" = "step" ] || exit 0
+off="${offset%%.*}"
+case "$off" in '' | - | -0 | 0) exit 0 ;; esac
+. /etc/pisowifi/config.sh
+sessions_shift "$off"
+logger -t chromefi "clock stepped by ${off}s: session times moved with it"

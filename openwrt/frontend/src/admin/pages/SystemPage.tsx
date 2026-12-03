@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Text, TextField } from '@ds'
 import { ApiError } from '../../api.ts'
+import { SystemOptionsCard } from './SystemOptionsCard.tsx'
 import {
   activateLicense,
   applyFirmwareUpdate,
@@ -380,6 +381,8 @@ export function SystemPage() {
           </div>
         </div>
       </Card>
+
+      <SystemOptionsCard />
 
       <Card>
         <Text variant="title">Admin Password</Text>

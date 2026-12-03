@@ -18,6 +18,7 @@ const loaders = {
   revenue: () => import('./pages/RevenuePage.tsx').then((m) => m.RevenuePage),
   transactions: () => import('./pages/TransactionsPage.tsx').then((m) => m.TransactionsPage),
   sessions: () => import('./pages/SessionsPage.tsx').then((m) => m.SessionsPage),
+  'time-records': () => import('./pages/TimeRecordsPage.tsx').then((m) => m.TimeRecordsPage),
   vouchers: () => import('./pages/VouchersPage.tsx').then((m) => m.VouchersPage),
   rates: () => import('./pages/RatesPage.tsx').then((m) => m.RatesPage),
   settings: () => import('./pages/SettingsPage.tsx').then((m) => m.SettingsPage),
@@ -26,6 +27,7 @@ const loaders = {
   'data-usage': () => import('./pages/DataUsagePage.tsx').then((m) => m.DataUsagePage),
   campaigns: () => import('./pages/CampaignsPage.tsx').then((m) => m.CampaignsPage),
   'ip-binding': () => import('./pages/IpBindingPage.tsx').then((m) => m.IpBindingPage),
+  nas: () => import('./pages/NasPage.tsx').then((m) => m.NasPage),
   'voucher-design': () => import('./pages/VoucherDesignPage.tsx').then((m) => m.VoucherDesignPage),
 } satisfies Partial<Record<ViewKey, () => Promise<ComponentType>>>
 type LazyView = keyof typeof loaders

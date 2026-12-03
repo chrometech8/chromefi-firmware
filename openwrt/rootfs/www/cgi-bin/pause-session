@@ -4,8 +4,14 @@
 # pause_session() in config.sh), remembering the remaining time for up to
 # 30 days so Resume can pick back up from there. Public (no admin auth) -
 # scoped to whatever MAC the caller's own IP resolves to, same as status.
+# Refused while the owner has pausing turned off (System page).
 . /etc/pisowifi/cgi-common.sh
 json_header
+
+if ! pause_allowed; then
+	printf '{"status":"error","message":"pausing is turned off on this WiFi"}\n'
+	exit 0
+fi
 
 mac="$(mac_for_ip "$REMOTE_ADDR")"
 if [ -z "$mac" ]; then

@@ -9,10 +9,15 @@ STOP=10
 
 start() {
 	mkdir -p /tmp/pisowifi/sessions
+	# Sessions saved before a reboot, update or power cut come back first,
+	# so gen-nft.sh re-admits them (config.sh, SESSIONS_SAVED_FILE).
+	( . /etc/pisowifi/config.sh && sessions_restore && ssh_apply )
 	/etc/pisowifi/gen-nft.sh
 }
 
 stop() {
+	# Reboot/shutdown: keep everyone's exact time left.
+	( . /etc/pisowifi/config.sh && sessions_save )
 	nft delete table inet pisowifi 2>/dev/null
 	nft delete table bridge chromefi_guard 2>/dev/null
 }

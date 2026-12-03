@@ -1,0 +1,110 @@
+#!/bin/sh
+# Admin: Time Records - every device that has time on the router, active
+# (running now) or paused (kept up to PAUSE_MAX_SECS), and when that time
+# was last saved to flash (config.sh, SESSIONS_SAVED_FILE).
+#   GET  -> {now, pause_max_secs, saved_at, active:[...], paused:[...]}
+#   POST {"action":"delete","mac":"aa:bb:cc:dd:ee:ff","kind":"active"|"paused"}
+#        -> removes that time (active: the session ends now, as End Session
+#           does), then the same list as GET.
+# Deletions are logged (logread -e chromefi), with how much time went.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+_drop_paused() {
+	grep -v "^$1 " "$PAUSED_SESSIONS_FILE" > "$PAUSED_SESSIONS_FILE.tmp" 2>/dev/null
+	mv "$PAUSED_SESSIONS_FILE.tmp" "$PAUSED_SESSIONS_FILE"
+}
+
+now_ts="$(now)"
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	body="$(head -c "${CONTENT_LENGTH:-0}")"
+	action="$(echo "$body" | sed -n 's/.*"action" *: *"\([^"]*\)".*/\1/p')"
+	kind="$(echo "$body" | sed -n 's/.*"kind" *: *"\([^"]*\)".*/\1/p')"
+	mac="$(echo "$body" | sed -n 's/.*"mac" *: *"\([^"]*\)".*/\1/p' | tr 'A-Z' 'a-z')"
+	case "$mac" in
+		[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+		*) fail "invalid or missing mac" ;;
+	esac
+	[ "$action" = "delete" ] || fail "unknown action"
+	case "$kind" in
+	active)
+		f="$SESSIONS_DIR/$(echo "$mac" | tr ':' '-')"
+		[ -f "$f" ] || fail "that device has no time running"
+		read -r exp _ < "$f"
+		left=$(( ${exp:-0} - now_ts ))
+		end_session "$mac"
+		logger -t chromefi "admin deleted ${left}s of active time from $mac"
+		;;
+	paused)
+		set -- $(paused_read "$mac")
+		[ "${1:-0}" -gt 0 ] || fail "that device has no paused time"
+		left="$1"
+		with_paused_lock _drop_paused "$mac"
+		logger -t chromefi "admin deleted ${left}s of paused time from $mac"
+		;;
+	*) fail "unknown kind" ;;
+	esac
+fi
+
+saved_at=0
+[ -f "$SESSIONS_SAVED_FILE" ] && saved_at="$(date -r "$SESSIONS_SAVED_FILE" +%s 2>/dev/null)"
+case "$saved_at" in ''|*[!0-9]*) saved_at=0 ;; esac
+
+json_header
+printf '{"status":"ok","now":%s,"pause_max_secs":%s,"saved_at":%s,' "$now_ts" "$PAUSE_MAX_SECS" "$saved_at"
+{
+	# Session files: "<expiry> <total_pesos>", named like aa-bb-cc-dd-ee-ff.
+	for f in "$SESSIONS_DIR"/*; do
+		[ -f "$f" ] || continue
+		read -r expiry pesos < "$f"
+		echo "S ${f##*/} ${expiry:-0} ${pesos:-0}"
+	done
+	# "<mac> <remaining_secs> <total_pesos> <paused_at>"
+	[ -s "$PAUSED_SESSIONS_FILE" ] && sed 's/^/P /' "$PAUSED_SESSIONS_FILE"
+	# Names: IP Binding first, else the DHCP hostname.
+	[ -s "$DEVICES_FILE" ] && sed 's/^/B|/' "$DEVICES_FILE"
+	[ -s /tmp/dhcp.leases ] && sed 's/^/L /' /tmp/dhcp.leases
+	ip -4 neigh show dev "$LAN_IFACE" 2>/dev/null | sed 's/^/N /'
+} | awk -v now="$now_ts" -v max="$PAUSE_MAX_SECS" '
+	function clean(s) { gsub(/[^A-Za-z0-9 ._-]/, "", s); return s }
+	function name(m) { return (m in bname) ? bname[m] : ((m in lname) ? lname[m] : "") }
+	function ipof(m) { return (m in nip) ? nip[m] : ((m in lip) ? lip[m] : "") }
+	/^B\|/ { split($0, b, "|"); if (b[5] != "") bname[tolower(b[2])] = clean(b[5]); next }
+	$1 == "S" {
+		m = $2; gsub(/-/, ":", m)
+		if ($3 - now > 0) { arem[m] = $3 - now; apesos[m] = $4 + 0; aord[na++] = m }
+		next
+	}
+	$1 == "P" {
+		m = tolower($2)
+		if ($3 + 0 > 0 && now - $5 <= max) { prem[m] = $3 + 0; ppesos[m] = $4 + 0; pat[m] = $5 + 0; pord[np++] = m }
+		next
+	}
+	$1 == "L" { m = tolower($3); lip[m] = $4; if ($5 != "*") lname[m] = clean($5); next }
+	$1 == "N" && /lladdr/ {
+		for (i = 2; i <= NF; i++) if ($i == "lladdr") m = tolower($(i + 1))
+		if (!(m in nip) || $NF == "REACHABLE") nip[m] = $2
+	}
+	END {
+		printf "\"active\":["
+		for (i = 0; i < na; i++) {
+			m = aord[i]
+			printf "%s{\"mac\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"remaining_secs\":%d,\"pesos\":%d}", \
+				(i ? "," : ""), m, name(m), ipof(m), arem[m], apesos[m]
+		}
+		printf "],\"paused\":["
+		for (i = 0; i < np; i++) {
+			m = pord[i]
+			printf "%s{\"mac\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"remaining_secs\":%d,\"pesos\":%d,\"paused_at\":%d}", \
+				(i ? "," : ""), m, name(m), ipof(m), prem[m], ppesos[m], pat[m]
+		}
+		printf "]}\n"
+	}'

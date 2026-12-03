@@ -76,4 +76,5 @@ printf '{"status":"ok","message":"updating to %s - device will reboot shortly","
 # Respond first (same pattern as cgi-bin/reboot) so the browser actually
 # gets this response before the device starts rebooting. No -n flag:
 # config is kept, exactly like any normal OpenWrt-to-OpenWrt sysupgrade.
-(sleep 2 && sysupgrade -v "$image_path") &
+# Sessions' time left goes to flash first (kept by sysupgrade.conf).
+(sleep 2 && sessions_save; sysupgrade -v "$image_path") &

@@ -23,6 +23,8 @@ export type PortalStatus = {
   coin_pesos: number
   /** Pesos paid into the session running now (0 if none, or a voucher-only session). */
   session_pesos: number
+  /** 0 when the owner turned pausing off (System page); absent on older firmware = on. */
+  pause_enabled?: number
 }
 
 export type PortalRate = { amount: number; minutes: number; mbps: number }

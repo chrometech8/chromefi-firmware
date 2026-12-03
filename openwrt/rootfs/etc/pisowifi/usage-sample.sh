@@ -23,6 +23,8 @@ trap 'rmdir "$S/lock"' EXIT
 # Unrelated to usage, but this already runs every 5 minutes: end
 # always-allowed devices whose time is up (IP Binding page; config.sh).
 vip_sweep
+# Active sessions' time left to flash, so a power cut doesn't wipe it.
+sessions_save
 # Same for the transaction log's daily summaries and size cap (tx-rollup.sh).
 . /etc/pisowifi/tx-rollup.sh
 tx_rollup

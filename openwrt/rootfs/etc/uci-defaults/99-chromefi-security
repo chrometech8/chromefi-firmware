@@ -33,6 +33,17 @@ for s in $(uci -q show dropbear | sed -n 's/^\(dropbear\.[^.=]*\)=dropbear$/\1/p
 done
 uci commit dropbear
 
+# --- SSH stays on unless the owner turned it off (System > Features &
+# Access, pisowifi.settings.ssh_enabled='0'). A firmware update re-enables
+# dropbear's boot link; this runs before dropbear would start, so an owner's
+# "off" holds through updates without SSH opening even briefly.
+# init.d/pisowifi re-checks on every boot (config.sh, ssh_apply).
+# Locked out: failsafe mode, see openwrt/tools/recovery/FAILSAFE.md.
+if [ "$(uci -q get pisowifi.settings.ssh_enabled)" = "0" ] && [ -x /etc/init.d/dropbear ]; then
+	/etc/init.d/dropbear disable
+	/etc/init.d/dropbear stop >/dev/null 2>&1
+fi
+
 # --- WiFi isolation.
 # isolate: customers on the guest SSID can't reach each other (hostapd
 #   ap_isolate), so one phone can't attack or snoop on another.

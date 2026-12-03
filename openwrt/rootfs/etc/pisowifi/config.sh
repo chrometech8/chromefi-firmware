@@ -237,6 +237,12 @@ PORTAL_BG_FILE="$DATA_DIR/portal_bg.jpg"
 # since a pause is meant to last up to PAUSE_MAX_SECS below, not just
 # until the next reboot. See pause_session()/resume_session().
 PAUSED_SESSIONS_FILE="$DATA_DIR/paused_sessions.txt"
+# Active sessions live in RAM (SESSIONS_DIR), which a reboot, firmware
+# update or power cut wipes. This flash copy holds each one's time left:
+# "<session file name> <remaining_secs> <total_pesos>" per line. Written by
+# sessions_save (below) after every change and every 5 minutes; read back
+# at boot by sessions_restore. Time doesn't run while the router is off.
+SESSIONS_SAVED_FILE="$DATA_DIR/sessions_saved.txt"
 # One file per device (named like the session files) holding the Mbps cap
 # of the speed voucher it redeemed. While one exists the device gets that
 # cap instead of its coin-rate tier. Persistent so a paused voucher
@@ -584,6 +590,7 @@ commit_pending_coins() {
 	apply_tier "$target_mac" "$existing_pesos" "$new_pesos" "$new_total"
 
 	rm -f "$PENDING_COINS_FILE"
+	sessions_save
 }
 
 # 0/1 - whether a MAC is on the admin's block list.
@@ -616,6 +623,68 @@ end_session() {
 		read -r pending_mac _ < "$PENDING_FILE"
 		[ "$pending_mac" = "$mac" ] && rm -f "$PENDING_FILE" "$RELAY_ACTIVE_FILE" "$PENDING_COINS_FILE"
 	fi
+	sessions_save
+}
+
+# Copies every active session's time left to flash (SESSIONS_SAVED_FILE).
+# Written whole and renamed; no write at all when there is nothing to save
+# and nothing saved (flash wear).
+sessions_save() {
+	_ss_now="$(now)"
+	_ss_tmp="$SESSIONS_SAVED_FILE.$$"
+	: > "$_ss_tmp" || return 1
+	for _ss_f in "$SESSIONS_DIR"/*; do
+		[ -f "$_ss_f" ] || continue
+		_ss_exp=""; _ss_pesos=""
+		read -r _ss_exp _ss_pesos < "$_ss_f"
+		case "$_ss_exp" in '' | *[!0-9]*) continue ;; esac
+		[ "$_ss_exp" -gt "$_ss_now" ] || continue
+		echo "${_ss_f##*/} $(( _ss_exp - _ss_now )) ${_ss_pesos:-0}" >> "$_ss_tmp"
+	done
+	if [ ! -s "$_ss_tmp" ] && [ ! -s "$SESSIONS_SAVED_FILE" ]; then
+		rm -f "$_ss_tmp"
+		return 0
+	fi
+	mv -f "$_ss_tmp" "$SESSIONS_SAVED_FILE"
+}
+
+# At boot (init.d/pisowifi, before gen-nft.sh re-admits session files):
+# recreates each saved session with the time it had left. Skips a device
+# that already has a session, or has a paused record (pause and resume
+# save right away, but a paused record must never also come back active).
+sessions_restore() {
+	[ -s "$SESSIONS_SAVED_FILE" ] || return 0
+	mkdir -p "$SESSIONS_DIR"
+	_sr_now="$(date +%s)"
+	_sr_n=0
+	while read -r _sr_name _sr_rem _sr_pesos; do
+		case "$_sr_name" in '' | *[!a-f0-9-]*) continue ;; esac
+		case "$_sr_rem" in '' | *[!0-9]*) continue ;; esac
+		[ "$_sr_rem" -gt 0 ] || continue
+		[ -e "$SESSIONS_DIR/$_sr_name" ] && continue
+		_sr_mac="$(echo "$_sr_name" | tr '-' ':')"
+		grep -q "^$_sr_mac " "$PAUSED_SESSIONS_FILE" 2>/dev/null && continue
+		echo "$(( _sr_now + _sr_rem )) ${_sr_pesos:-0}" > "$SESSIONS_DIR/$_sr_name"
+		_sr_n=$(( _sr_n + 1 ))
+	done < "$SESSIONS_SAVED_FILE"
+	[ "$_sr_n" -gt 0 ] && logger -t chromefi "restored $_sr_n session(s) with their time left"
+	return 0
+}
+
+# sessions_shift <secs>: moves every session's expiry by <secs>, when the
+# clock steps (hotplug.d/ntp): after a boot the router guesses the time
+# until NTP syncs, and the jump to the real time must not eat (or add)
+# customers' time. nft timeouts are relative and need no change.
+sessions_shift() {
+	case "$1" in '' | *[!0-9-]* | -) return 0 ;; esac
+	[ "$1" -eq 0 ] && return 0
+	for _sh_f in "$SESSIONS_DIR"/*; do
+		[ -f "$_sh_f" ] || continue
+		_sh_exp=""; _sh_pesos=""
+		read -r _sh_exp _sh_pesos < "$_sh_f"
+		case "$_sh_exp" in '' | *[!0-9]*) continue ;; esac
+		echo "$(( _sh_exp + $1 )) ${_sh_pesos:-0}" > "$_sh_f"
+	done
 }
 
 block_mac() {
@@ -689,6 +758,36 @@ wifi_ap_up() {
 # if nobody taps Resume within this many seconds of pausing.
 PAUSE_MAX_SECS=$(( 30 * 86400 ))
 
+# System page switches (cgi-bin/system-options), uci pisowifi.settings.
+#   pause_enabled: customers may pause their time (portal Pause button).
+#     Unset = on. Off only stops NEW pauses; time already paused can still
+#     be resumed.
+#   ssh_enabled: the SSH server runs at all. Unset = on, so ChromeTech
+#     support always has a way in unless the owner deliberately closes it.
+#     Off also closes the wired port (WiFi never reaches SSH either way -
+#     gen-nft.sh drops port 22 there). Locked out with SSH off: failsafe
+#     mode, openwrt/tools/recovery/FAILSAFE.md.
+pause_allowed() {
+	cfg_read _pa pause_enabled
+	[ "$_pa" != "0" ]
+}
+
+# Makes the SSH server (dropbear) match ssh_enabled: run at boot by
+# init.d/pisowifi (a firmware update re-enables dropbear's boot link), and
+# on every change. Touches rc.d only when it doesn't match already.
+ssh_apply() {
+	cfg_read _sa ssh_enabled
+	[ -x /etc/init.d/dropbear ] || return 0
+	if [ "$_sa" = "0" ]; then
+		/etc/init.d/dropbear enabled && /etc/init.d/dropbear disable
+		/etc/init.d/dropbear stop >/dev/null 2>&1
+	else
+		/etc/init.d/dropbear enabled || /etc/init.d/dropbear enable
+		pidof dropbear >/dev/null || /etc/init.d/dropbear start >/dev/null 2>&1
+	fi
+	return 0
+}
+
 # Simple mutex using atomic mkdir (no flock applet on this BusyBox image).
 # Guards every READ-MODIFY-WRITE of PAUSED_SESSIONS_FILE - without this,
 # a pause/resume's "read the file, filter it, write it back" sequence
@@ -760,6 +859,7 @@ _pause_session_locked() {
 	grep -v "^$mac " "$PAUSED_SESSIONS_FILE" > "$PAUSED_SESSIONS_FILE.tmp" 2>/dev/null
 	mv "$PAUSED_SESSIONS_FILE.tmp" "$PAUSED_SESSIONS_FILE"
 	echo "$mac $remaining ${total_pesos:-0} $(now)" >> "$PAUSED_SESSIONS_FILE"
+	sessions_save
 	return 0
 }
 
@@ -792,6 +892,7 @@ _resume_session_locked() {
 
 	grep -v "^$mac " "$PAUSED_SESSIONS_FILE" > "$PAUSED_SESSIONS_FILE.tmp" 2>/dev/null
 	mv "$PAUSED_SESSIONS_FILE.tmp" "$PAUSED_SESSIONS_FILE"
+	sessions_save
 	return 0
 }
 

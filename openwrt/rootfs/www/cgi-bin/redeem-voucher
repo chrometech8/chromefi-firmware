@@ -68,6 +68,7 @@ new_expiry=$(( now_ts + new_total ))
 # Vouchers grant time directly, not pesos - cumulative total (and thus
 # speed tier) carries forward unchanged.
 echo "$new_expiry $existing_pesos" > "$session_file"
+sessions_save
 nft delete element inet pisowifi allow "{ $mac }" 2>/dev/null
 nft add element inet pisowifi allow "{ $mac timeout ${new_total}s }"
 # A speed voucher sets the device's cap (replacing any earlier voucher

@@ -5,6 +5,8 @@ Runbook for two jobs on the COMFAST CF-EW71 v2 antenna:
 1. **Back up the factory firmware from a brand-new unit, before ChromeFi goes on it.** This is the only source we have of a stock image that boots on newer EW71 batches.
 2. **Un-brick a unit over the serial console with U-Boot and TFTP.** We did this on 2026-12-02.
 
+Router boots fine but nobody can log in (SSH turned off, admin password lost, unreachable at 10.0.0.1)? That's failsafe mode, not this runbook: see [FAILSAFE.md](FAILSAFE.md).
+
 ## Why the backup matters
 
 Newer EW71 v2 batches ship with a **Puya P25Q128** SPI flash, JEDEC ID `85 20 18`. Every stock firmware COMFAST publishes for the EW71 uses an old 3.10 kernel that doesn't know that chip. We checked these by unpacking each kernel and searching its flash-ID table:

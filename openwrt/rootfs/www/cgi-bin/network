@@ -1,0 +1,438 @@
+#!/bin/sh
+# Admin: NAS Management - the router's network at a glance, for support and
+# troubleshooting, plus a few diagnostics. Read-only apart from the
+# reconnect/restart actions, which change no settings.
+#
+# Works with any upstream: the WAN is whichever interface holds the IPv4
+# default route, whatever it is called and however it connects - DHCP from
+# an ISP modem, static IP, PPPoE (modem in bridge mode), a VLAN-tagged fiber
+# port, upstream WiFi (client mode) or a USB modem/phone. Nothing here
+# assumes a particular ISP, address range or that ICMP/Google are reachable.
+#
+#   GET  -> {wan:{...}, lan:{...}, portal:{...}, interfaces:[...], leases:[...]}
+#   POST {"action":"ping","target":"8.8.8.8"}     -> {ok, output, loss_pct, avg_ms}
+#   POST {"action":"dns","target":"google.com"}   -> {ok, output, addresses:[...]}
+#   POST {"action":"check"}                       -> {steps:[{key,label,ok,detail}]}
+#        ok is true / false, or null for "not tested / not a problem"
+#        (skipped after an earlier failure, or e.g. a gateway that ignores
+#        ping while the internet works).
+#   POST {"action":"renew-wan"}      reconnects the WAN interface (new
+#                                    DHCP lease / PPPoE login)
+#   POST {"action":"restart-dns"}    restarts dnsmasq (customer DNS + DHCP)
+#   POST {"action":"reload-portal"}  rebuilds the portal firewall (gen-nft.sh);
+#                                    devices with time stay online
+# Targets are host names or IP addresses only ([A-Za-z0-9.:-], no leading
+# dash), so nothing the browser sends reaches a command as an option.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+# stdin -> one JSON string body (no quotes): escaped, lines joined with \n.
+json_text() {
+	awk 'BEGIN { ORS = "" }
+	{
+		gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, " "); gsub(/[\001-\037]/, "")
+		printf "%s%s", (NR > 1 ? "\\n" : ""), $0
+	}'
+}
+
+valid_target() {
+	case "$1" in '' | -* | *[!A-Za-z0-9.:-]*) return 1 ;; esac
+	[ "${#1}" -le 253 ]
+}
+
+# private (behind another router's NAT) | cgnat (address shared by the ISP,
+# RFC 6598) | public | none
+ip_class() {
+	case "$1" in
+		'') echo none ;;
+		10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 169.254.*) echo private ;;
+		100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) echo cgnat ;;
+		*) echo public ;;
+	esac
+}
+
+wan_read() {
+	w_iface="" w_up=0 w_proto="" w_phys="" w_dev="" w_ip="" w_mask=0 w_gw="" w_dns=""
+	w_uptime=0 w_srv="" w_lease=0 r_dev="" r_gw="" st=""
+	# The default route says which device carries the internet, and the gateway.
+	set -- $(ip -4 route show default 2>/dev/null | head -n 1)
+	while [ $# -gt 0 ]; do
+		case "$1" in via) w_gw="$2"; shift ;; dev) r_dev="$2"; shift ;; esac
+		shift
+	done
+	# netifd interface on that device that holds the IPv4 address (a "wan6"
+	# on the same device doesn't).
+	if [ -n "$r_dev" ]; then
+		for c in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.l3_device='$r_dev'].interface" 2>/dev/null); do
+			s="$(ubus call "network.interface.$c" status 2>/dev/null)"
+			[ -n "$(echo "$s" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ] && { w_iface="$c"; st="$s"; break; }
+		done
+	fi
+	# Line down (no default route): fall back to the interface named wan.
+	if [ -z "$w_iface" ]; then
+		w_iface=wan
+		st="$(ubus call network.interface.wan status 2>/dev/null)"
+	fi
+	eval "$(echo "$st" | jsonfilter \
+		-e 'w_up=@.up' -e 'w_proto=@.proto' -e 'w_phys=@.device' -e 'w_dev=@.l3_device' \
+		-e 'w_ip=@["ipv4-address"][0].address' -e 'w_mask=@["ipv4-address"][0].mask' \
+		-e 'r_gw=@.route[@.target="0.0.0.0"].nexthop' -e 'w_dns=@["dns-server"][*]' \
+		-e 'w_uptime=@.uptime' -e 'w_srv=@.data.dhcpserver' -e 'w_lease=@.data.leasetime' 2>/dev/null)"
+	case "$w_iface" in *[!A-Za-z0-9_-]*) w_iface=wan ;; esac
+	[ "$w_up" = "1" ] || w_up=0
+	r_gw="${r_gw%% *}"
+	[ -n "$w_gw" ] || { [ "$r_gw" != "0.0.0.0" ] && w_gw="$r_gw"; }
+	[ -n "$w_dev" ] || w_dev="${r_dev:-$w_phys}"
+	[ -n "$w_phys" ] || w_phys="$(uci -q get "network.$w_iface.device")"
+	[ -n "$w_phys" ] || w_phys="$w_dev"
+	[ -n "$w_dev" ] || w_dev="$w_phys"
+	case "$w_mask" in '' | *[!0-9]*) w_mask=0 ;; esac
+	case "$w_uptime" in '' | *[!0-9]*) w_uptime=0 ;; esac
+	case "$w_lease" in '' | *[!0-9]*) w_lease=0 ;; esac
+
+	# How the router reaches the upstream.
+	w_link=ethernet
+	if [ -z "$w_phys" ] || [ ! -e "/sys/class/net/$w_phys" ]; then
+		w_link=unknown
+	elif [ -e "/sys/class/net/$w_phys/phy80211" ] || [ -d "/sys/class/net/$w_phys/wireless" ]; then
+		w_link=wifi
+	else
+		case "$(readlink "/sys/class/net/$w_phys/device/subsystem" 2>/dev/null)" in *usb*) w_link=usb ;; esac
+	fi
+	w_carrier=0 w_speed=0 w_mac="" w_mtu=0
+	if [ "$w_link" != unknown ]; then
+		read -r w_carrier < "/sys/class/net/$w_phys/carrier" 2>/dev/null
+		read -r w_speed < "/sys/class/net/$w_phys/speed" 2>/dev/null
+		read -r w_mac < "/sys/class/net/$w_phys/address" 2>/dev/null
+	fi
+	[ -n "$w_dev" ] && read -r w_mtu < "/sys/class/net/$w_dev/mtu" 2>/dev/null
+	case "$w_carrier" in 1) ;; *) w_carrier=0 ;; esac
+	case "$w_speed" in '' | *[!0-9]*) w_speed=0 ;; esac
+	case "$w_mtu" in '' | *[!0-9]*) w_mtu=0 ;; esac
+	w_ip6=""
+	[ -n "$w_dev" ] && w_ip6="$(ip -6 -o addr show dev "$w_dev" scope global 2>/dev/null | awk '!/deprecated/ { sub(/\/.*/, "", $4); print $4; exit }')"
+	w_class="$(ip_class "$w_ip")"
+}
+
+# LAN, DHCP pool and how it sits next to the WAN range. Any netmask.
+lan_read() {
+	l_ip="" l_mask="" d_start=100 d_limit=150 d_lease=12h
+	while IFS="=" read -r k v; do
+		v="${v#\'}"; v="${v%\'}"
+		case "$k" in
+			network.lan.ipaddr) l_ip="$v" ;;
+			network.lan.netmask) l_mask="$v" ;;
+			dhcp.lan.start) d_start="$v" ;;
+			dhcp.lan.limit) d_limit="$v" ;;
+			dhcp.lan.leasetime) d_lease="$v" ;;
+		esac
+	done <<-EOF
+	$(uci -q show network.lan; uci -q show dhcp.lan)
+	EOF
+	case "$d_start" in '' | *[!0-9]*) d_start=100 ;; esac
+	case "$d_limit" in '' | *[!0-9]*) d_limit=150 ;; esac
+	l_mac=""
+	read -r l_mac < "/sys/class/net/$LAN_IFACE/address" 2>/dev/null
+	set -- $(awk -v li="$l_ip" -v lm="$l_mask" -v s="$d_start" -v n="$d_limit" -v wi="$w_ip" -v wp="$w_mask" '
+		function toint(ip,  a) { if (split(ip, a, ".") != 4) return -1; return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4] }
+		function toip(x) { return sprintf("%d.%d.%d.%d", int(x / 16777216) % 256, int(x / 65536) % 256, int(x / 256) % 256, x % 256) }
+		function netof(x, p,  size) { size = 2 ^ (32 - p); return x - (x % size) }
+		BEGIN {
+			lp = 24
+			if (index(li, "/")) { split(li, q, "/"); li = q[1]; lp = q[2] + 0 }
+			else if (lm != "") { m = toint(lm); lp = 0; for (i = 31; i >= 0 && m >= 2 ^ i; i--) { m -= 2 ^ i; lp++ } }
+			l = toint(li)
+			if (l < 0 || lp < 1 || lp > 30) { print "- - - - - 0"; exit }
+			net = netof(l, lp); bc = net + 2 ^ (32 - lp) - 1
+			f = net + s; last = f + n - 1; if (last > bc - 1) last = bc - 1
+			pf = (f < bc) ? toip(f) : "-"; pl = (f < bc && last >= f) ? toip(last) : "-"
+			wn = "-"; ov = 0; w = toint(wi)
+			if (w >= 0 && wp >= 1 && wp <= 32) {
+				wn = toip(netof(w, wp)) "/" wp
+				p = (lp < wp) ? lp : wp
+				if (netof(l, p) == netof(w, p)) ov = 1
+			}
+			print li, toip(net) "/" lp, pf, pl, wn, ov
+		}')
+	l_ip="${1:--}" l_net="${2:--}" pool_first="${3:--}" pool_last="${4:--}" w_net="${5:--}" overlap="${6:-0}"
+	[ "$l_ip" = "-" ] && l_ip=""
+	[ "$pool_first" = "-" ] && pool_first=""
+	[ "$pool_last" = "-" ] && pool_last=""
+	[ "$w_net" = "-" ] && w_net=""
+	# lan-guard.sh moves the LAN to its fallback range when the upstream uses
+	# the same one; customers still reach the portal at PORTAL_ADDR.
+	l_moved=false
+	fb="$(sed -n "s/^FALLBACK_LAN_IP='\(.*\)'/\1/p" /etc/pisowifi/lan-guard.sh 2>/dev/null)"
+	[ -n "$fb" ] && [ "$l_ip" = "$fb" ] && l_moved=true
+}
+
+# ping_run <target> <count> [-6] -> sets p_out, p_rc, p_loss, p_avg
+ping_run() {
+	p_out="$(ping $3 -c "$2" -W 2 "$1" 2>&1)"
+	p_rc=$?
+	p_loss="$(echo "$p_out" | sed -n 's/.* \([0-9]*\)% packet loss.*/\1/p')"
+	p_avg="$(echo "$p_out" | sed -n 's|.*min/avg/max = [0-9.]*/\([0-9.]*\)/.*|\1|p')"
+	[ -n "$p_loss" ] || p_loss=100
+	[ -n "$p_avg" ] || p_avg=0
+}
+
+# First IPv4 (else any) address of <host> via DNS server <server>, or nothing.
+resolve() {
+	nslookup "$1" "$2" 2>/dev/null | awk '/^Name:/ { n = 1 } n && /^Address/ { if ($NF ~ /\./) { print $NF; f = 1; exit } else if (a == "") a = $NF } END { if (!f && a != "") print a }'
+}
+
+# Connectivity probes run by phones and PCs. Each expects an exact answer,
+# so a hotel/ISP login page or an ad-injecting upstream is told apart from
+# "no internet". web_res: ok | portal | none; web_host: the probe that answered.
+web_probe() {
+	web_res=none web_host=""
+	for spec in \
+		"connectivitycheck.gstatic.com/generate_204|204|" \
+		"www.msftconnecttest.com/connecttest.txt|200|Microsoft Connect Test" \
+		"detectportal.firefox.com/success.txt|200|success"; do
+		url="${spec%%|*}"; rest="${spec#*|}"; want_code="${rest%%|*}"; want_body="${rest#*|}"
+		out="$(curl -s -m 6 --connect-timeout 4 -w '\n%{http_code}' "http://$url" 2>/dev/null)"
+		code="$(echo "$out" | tail -n 1)"
+		body="$(echo "$out" | sed '$d' | head -c 200)"
+		if [ "$code" = "$want_code" ]; then
+			case "$body" in "$want_body"*) web_res=ok; web_host="${url%%/*}"; return ;; esac
+		fi
+		case "$code" in '' | 000) ;; *) web_res=portal; web_host="${url%%/*}" ;; esac
+	done
+}
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	body="$(head -c "${CONTENT_LENGTH:-0}")"
+	action="$(echo "$body" | sed -n 's/.*"action" *: *"\([^"]*\)".*/\1/p')"
+	target="$(echo "$body" | sed -n 's/.*"target" *: *"\([^"]*\)".*/\1/p')"
+	case "$action" in
+	ping)
+		valid_target "$target" || fail "enter a host name or IP address, like 8.8.8.8 or google.com"
+		ping_run "$target" 4
+		ok=false; [ "$p_rc" = 0 ] && ok=true
+		json_header
+		printf '{"status":"ok","ok":%s,"loss_pct":%s,"avg_ms":%s,"output":"%s"}\n' \
+			"$ok" "$p_loss" "$p_avg" "$(echo "$p_out" | json_text)"
+		exit 0
+		;;
+	dns)
+		valid_target "$target" || fail "enter a host name, like google.com"
+		out="$(nslookup "$target" 127.0.0.1 2>&1)"
+		addrs="$(echo "$out" | awk '/^Name:/ { n = 1 } n && /^Address/ { printf "%s\"%s\"", (c++ ? "," : ""), $NF }')"
+		ok=false; [ -n "$addrs" ] && ok=true
+		json_header
+		printf '{"status":"ok","ok":%s,"addresses":[%s],"output":"%s"}\n' "$ok" "$addrs" "$(echo "$out" | json_text)"
+		exit 0
+		;;
+	check)
+		wan_read
+		lan_read
+		steps=""
+		# step <key> <label> <ok:true|false|null> <detail>
+		step() { steps="$steps${steps:+,}{\"key\":\"$1\",\"label\":\"$2\",\"ok\":$3,\"detail\":\"$4\"}"; }
+
+		# 1. Physical link to the upstream.
+		case "$w_link" in
+		wifi) lbl="Upstream WiFi"; good="connected ($w_phys)"; bad="not connected to the upstream WiFi - check its name, password and signal" ;;
+		usb) lbl="USB modem or phone"; good="connected ($w_phys)"; bad="the USB modem/phone isn't connected, or tethering is off" ;;
+		*) lbl="Cable to the modem"; good="plugged in ($w_phys)"; bad="no link on the WAN port - check the cable and that the modem is on" ;;
+		esac
+		if [ "$w_link" = unknown ]; then step link "Upstream link" null "can't tell how the router connects upstream ($w_iface)"
+		elif [ "$w_carrier" = 1 ]; then step link "$lbl" true "$good"
+		else step link "$lbl" false "$bad"; fi
+
+		# 2. Address from the upstream.
+		case "$w_class" in
+		private) cls="private address: the modem in front shares its internet (NAT)" ;;
+		cgnat) cls="address shared by the ISP (CGNAT): fine for browsing" ;;
+		public) cls="public address" ;;
+		esac
+		if [ -n "$w_ip" ]; then
+			step address "Internet address" true "$w_ip/$w_mask, $cls"
+		else
+			case "$w_proto" in
+			pppoe) why="PPPoE didn't log in - check the username and password from the ISP, and that the modem is in bridge mode" ;;
+			dhcp) why="the modem didn't give the router an address - restart the modem and check its DHCP is on" ;;
+			static) why="the static address isn't active - check the address, gateway and that the cable goes to the right network" ;;
+			qmi | mbim | ncm | 3g | modemmanager | wwan) why="the mobile modem didn't connect - check the SIM, signal and APN" ;;
+			*) why="the upstream didn't give the router an address" ;;
+			esac
+			[ -n "$w_ip6" ] && why="$why (IPv6 only: $w_ip6)"
+			step address "Internet address" false "$why"
+		fi
+
+		# 3. Upstream range vs the customer network.
+		if [ -z "$w_net" ]; then
+			step ranges "Address ranges" null "skipped: no internet address"
+		elif [ "$overlap" = 1 ]; then
+			step ranges "Address ranges" false "the upstream ($w_net) uses the customer network's range ($l_net) - the router moves the customer network by itself; restart it if this stays"
+		elif [ "$l_moved" = true ]; then
+			step ranges "Address ranges" true "upstream $w_net; customer network moved to $l_net to avoid it"
+		else
+			step ranges "Address ranges" true "upstream $w_net, customers $l_net: no clash"
+		fi
+
+		# 4-5. Gateway, then the internet (ping, else a plain TCP connect for
+		# ISPs that drop ping, else IPv6).
+		gw_ok=0 gw_ms=""
+		if [ -n "$w_gw" ]; then
+			ping_run "$w_gw" 2
+			[ "$p_rc" = 0 ] && { gw_ok=1; gw_ms="$p_avg"; }
+		fi
+		net_ok=0 net_detail=""
+		if [ -n "$r_dev" ] || [ -n "$w_ip6" ]; then
+			for ip in 1.1.1.1 8.8.8.8; do
+				ping_run "$ip" 2
+				[ "$p_rc" = 0 ] && { net_ok=1; net_detail="$ip in ${p_avg} ms"; break; }
+			done
+			if [ "$net_ok" = 0 ] && [ -n "$r_dev" ] && curl -s -o /dev/null -m 5 --connect-timeout 4 http://1.1.1.1/ 2>/dev/null; then
+				net_ok=1; net_detail="reachable (ping is blocked upstream, which is fine)"
+			fi
+			if [ "$net_ok" = 0 ] && [ -n "$w_ip6" ]; then
+				ping_run 2606:4700:4700::1111 2 -6
+				[ "$p_rc" = 0 ] && { net_ok=1; net_detail="reachable over IPv6 only (${p_avg} ms)"; }
+			fi
+		fi
+		if [ -z "$w_gw" ]; then
+			if [ -n "$r_dev" ]; then step gateway "Gateway" null "point-to-point link ($w_proto): no separate gateway to test"
+			else step gateway "Gateway" null "skipped: no route to the internet"; fi
+		elif [ "$gw_ok" = 1 ]; then step gateway "Gateway" true "$w_gw answers in ${gw_ms} ms"
+		elif [ "$net_ok" = 1 ]; then step gateway "Gateway" null "$w_gw ignores ping, but the internet works - normal for some ISPs"
+		else step gateway "Gateway" false "$w_gw doesn't answer - restart the modem"; fi
+		if [ -z "$r_dev" ] && [ -z "$w_ip6" ]; then
+			step internet "Internet reachable" null "skipped: no route to the internet"
+		elif [ "$net_ok" = 1 ]; then
+			step internet "Internet reachable" true "$net_detail"
+		elif [ "$gw_ok" = 1 ]; then
+			step internet "Internet reachable" false "the gateway answers but nothing past it does - the ISP line may be down, or the account unpaid or suspended"
+		else
+			step internet "Internet reachable" false "no answer from the internet"
+		fi
+
+		# 6-7. Names, then a real web request.
+		if [ "$net_ok" = 1 ]; then
+			a="" h=""
+			for h in connectivitycheck.gstatic.com www.msftconnecttest.com; do
+				a="$(resolve "$h" 127.0.0.1)"
+				[ -n "$a" ] && break
+			done
+			if [ -n "$a" ]; then
+				step dns "Name lookup (DNS)" true "$h is $a"
+			elif [ -n "$(resolve www.msftconnecttest.com 1.1.1.1)" ]; then
+				step dns "Name lookup (DNS)" false "the ISP's DNS servers (${w_dns:-none}) don't answer, but public DNS (1.1.1.1) does - ask support to set public DNS on the WAN"
+			else
+				step dns "Name lookup (DNS)" false "names don't resolve, not even with public DNS - DNS may be blocked upstream"
+			fi
+			web_probe
+			case "$web_res" in
+			ok) step web "Web page loads" true "test page loaded from $web_host" ;;
+			portal) step web "Web page loads" false "the upstream answers with a different page - usually a login or payment page (hotel, ISP or upstream WiFi). Log in to it from a device on that network first" ;;
+			*) step web "Web page loads" false "no test page loaded - web traffic may be blocked upstream" ;;
+			esac
+		else
+			step dns "Name lookup (DNS)" null "skipped: no internet"
+			step web "Web page loads" null "skipped: no internet"
+		fi
+		logger -t chromefi "admin ran the network check"
+		json_header
+		printf '{"status":"ok","steps":[%s]}\n' "$steps"
+		exit 0
+		;;
+	renew-wan)
+		wan_read
+		logger -t chromefi "admin reconnected the WAN ($w_iface)"
+		ifup "$w_iface" </dev/null >/dev/null 2>&1
+		;;
+	restart-dns)
+		logger -t chromefi "admin restarted DNS/DHCP (dnsmasq)"
+		/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1
+		;;
+	reload-portal)
+		logger -t chromefi "admin reloaded the portal firewall"
+		/etc/pisowifi/gen-nft.sh </dev/null >/dev/null 2>&1 || fail "the portal firewall didn't reload - see the system log"
+		;;
+	*) fail "unknown action" ;;
+	esac
+	json_header
+	printf '{"status":"ok"}\n'
+	exit 0
+fi
+
+wan_read
+lan_read
+dns_json=""
+for d in $w_dns; do dns_json="$dns_json${dns_json:+,}\"$d\""; done
+
+# Portal health.
+tables="$(nft list tables 2>/dev/null)"
+p_fw=false; case "$tables" in *"inet pisowifi"*) p_fw=true ;; esac
+p_guard=false; case "$tables" in *"bridge chromefi_guard"*) p_guard=true ;; esac
+p_dns=false; pidof dnsmasq >/dev/null 2>&1 && p_dns=true
+p_coin=false; [ "$(esp32_seen_recently)" = 1 ] && p_coin=true
+n_sessions=0
+for f in "$SESSIONS_DIR"/*; do [ -f "$f" ] && n_sessions=$(( n_sessions + 1 )); done
+
+# Interfaces from /sys; WiFi names from netifd.
+ssids="$(ubus call network.wireless status 2>/dev/null | awk -F'"' '
+	/"ifname":/ { i = $4 } /"ssid":/ { s = $4 }
+	i != "" && s != "" { print i, s; i = ""; s = "" }')"
+w_base="${w_phys%%.*}"
+ifaces=""
+for p in /sys/class/net/*; do
+	[ -d "$p" ] || continue
+	n="${p##*/}"
+	case "$n" in lo | ifb* | gre* | gretap* | erspan* | ip6tnl* | ip6gre* | sit* | teql* | tunl* | dummy*) continue ;; esac
+	read -r state < "$p/operstate" 2>/dev/null
+	read -r mac < "$p/address" 2>/dev/null
+	read -r rx < "$p/statistics/rx_bytes" 2>/dev/null
+	read -r tx < "$p/statistics/tx_bytes" 2>/dev/null
+	speed=0; read -r speed < "$p/speed" 2>/dev/null
+	case "$speed" in '' | *[!0-9]*) speed=0 ;; esac
+	master=""; [ -e "$p/master" ] && { master="$(readlink "$p/master")"; master="${master##*/}"; }
+	kind=other
+	if [ "$n" = "$w_phys" ] || [ "$n" = "$w_base" ]; then kind=wan
+	elif [ "$n" = "$w_dev" ]; then kind=wanlink
+	elif [ "$n" = "$LAN_IFACE" ]; then kind=bridge
+	elif [ -e "$p/phy80211" ]; then kind=wifi
+	elif [ "$master" = "$LAN_IFACE" ]; then kind=lan
+	fi
+	ssid="$(echo "$ssids" | awk -v n="$n" '$1 == n { sub(/^[^ ]* /, ""); print; exit }' | json_text)"
+	ifaces="$ifaces${ifaces:+,}{\"name\":\"$n\",\"kind\":\"$kind\",\"ssid\":\"$ssid\",\"state\":\"${state:-unknown}\",\"mac\":\"$mac\",\"speed_mbps\":$speed,\"rx_bytes\":${rx:-0},\"tx_bytes\":${tx:-0}}"
+done
+
+tf() { [ "$1" = 1 ] && echo true || echo false; }
+json_header
+printf '{"status":"ok","now":%s,' "$(now)"
+printf '"wan":{"iface":"%s","up":%s,"proto":"%s","link":"%s","phys":"%s","device":"%s","mac":"%s","carrier":%s,"speed_mbps":%s,"mtu":%s,"ip":"%s","mask":%s,"net":"%s","class":"%s","ip6":"%s","gateway":"%s","dns":[%s],"uptime_secs":%s,"dhcp_server":"%s","lease_secs":%s},' \
+	"$w_iface" "$(tf "$w_up")" "$w_proto" "$w_link" "$w_phys" "$w_dev" "$w_mac" "$(tf "$w_carrier")" "$w_speed" "$w_mtu" \
+	"$w_ip" "$w_mask" "$w_net" "$w_class" "$w_ip6" "$w_gw" "$dns_json" "$w_uptime" "$w_srv" "$w_lease"
+printf '"lan":{"ip":"%s","net":"%s","netmask":"%s","device":"%s","mac":"%s","pool_first":"%s","pool_last":"%s","pool_size":%s,"lease_time":"%s","moved":%s,"overlap":%s},' \
+	"$l_ip" "$l_net" "$l_mask" "$LAN_IFACE" "$l_mac" "$pool_first" "$pool_last" "$d_limit" "$d_lease" "$l_moved" "$(tf "$overlap")"
+printf '"portal":{"firewall":%s,"guard":%s,"dns":%s,"coinslot":%s,"sessions":%s,"address":"%s"},' \
+	"$p_fw" "$p_guard" "$p_dns" "$p_coin" "$n_sessions" "${PORTAL_ADDR:-10.0.0.1}"
+printf '"interfaces":[%s],' "$ifaces"
+{
+	[ -s "$DEVICES_FILE" ] && sed 's/^/B|/' "$DEVICES_FILE"
+	for f in "$SESSIONS_DIR"/*; do [ -f "$f" ] && echo "S ${f##*/}"; done
+	[ -s "$PAUSED_SESSIONS_FILE" ] && sed 's/^/P /' "$PAUSED_SESSIONS_FILE"
+	[ -s /tmp/dhcp.leases ] && sed 's/^/L /' /tmp/dhcp.leases
+} | awk '
+	function clean(s) { gsub(/[^A-Za-z0-9 ._-]/, "", s); return s }
+	/^B\|/ { split($0, b, "|"); m = tolower(b[2]); bound[m] = 1; if (b[5] != "") bname[m] = clean(b[5]); next }
+	$1 == "S" { m = $2; gsub(/-/, ":", m); act[m] = 1; next }
+	$1 == "P" { pau[tolower($2)] = 1; next }
+	$1 == "L" {
+		m = tolower($3); host = ($5 == "*") ? "" : clean($5)
+		st = (m in act) ? "active" : ((m in pau) ? "paused" : "none")
+		if (host == "pisowifi-esp32") st = "coinslot"
+		printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"name\":\"%s\",\"expires\":%d,\"bound\":%s,\"status\":\"%s\"}", \
+			(n++ ? "," : "\"leases\":["), m, $4, host, (m in bname) ? bname[m] : "", $2, (m in bound) ? "true" : "false", st
+	}
+	END { printf "%s}\n", (n ? "]" : "\"leases\":[]") }'

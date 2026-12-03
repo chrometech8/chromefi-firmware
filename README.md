@@ -43,3 +43,11 @@ it.
 
 See `ANTENNA_IMAGE_BUILD.md` (in the `chromefi` project) for the fuller
 picture of local/manual building, if you want to build without CI.
+
+## Router recovery
+
+- Locked out of a router that still boots (SSH turned off, admin password
+  lost, unreachable at 10.0.0.1):
+  [openwrt/tools/recovery/FAILSAFE.md](openwrt/tools/recovery/FAILSAFE.md).
+- Router doesn't boot, or a flash failed (serial console, U-Boot, TFTP):
+  [openwrt/tools/recovery/README.md](openwrt/tools/recovery/README.md).

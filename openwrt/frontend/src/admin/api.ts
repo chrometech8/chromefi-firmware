@@ -141,6 +141,117 @@ export const getStats = () => apiJson<Stats>(apiGet('stats'))
 export const getSystemHealth = () => apiJson<SystemHealth>(apiGet('system-health'))
 export const getSessions = () => apiJson<{ sessions: Session[] }>(apiGet('sessions'))
 export const endSession = (mac: string) => apiJson<{}>(apiPost('session-action', { action: 'end', mac }))
+
+export type TimeRecord = {
+  mac: string
+  /** IP Binding name, else the device's DHCP hostname; may be empty. */
+  name: string
+  ip: string
+  remaining_secs: number
+  /** Total paid for this session (coin-rate speed tier). */
+  pesos: number
+}
+export type TimeRecords = {
+  now: number
+  /** Paused time is forfeited this long after pausing. */
+  pause_max_secs: number
+  /** When active time was last saved to flash (survives reboot, update, power cut); 0 = never. */
+  saved_at: number
+  active: TimeRecord[]
+  paused: (TimeRecord & { paused_at: number })[]
+}
+/** System page switches (cgi-bin/system-options). */
+export type SystemOptions = { pause_enabled: 0 | 1; ssh_enabled: 0 | 1; ssh_running: 0 | 1 }
+export const getSystemOptions = () => apiJson<SystemOptions>(apiGet('system-options'))
+export const saveSystemOptions = (o: { pause_enabled?: 0 | 1; ssh_enabled?: 0 | 1 }) =>
+  apiJson<SystemOptions>(apiPost('system-options', o))
+
+/** NAS Management (cgi-bin/network). */
+export type NetInterface = {
+  name: string
+  /** wan = the upstream port; wanlink = the logical link on it when different (pppoe-wan, a VLAN). */
+  kind: 'wan' | 'wanlink' | 'lan' | 'bridge' | 'wifi' | 'other'
+  ssid: string
+  state: string
+  mac: string
+  /** 0 when the port doesn't report one (WiFi, bridge, no cable). */
+  speed_mbps: number
+  rx_bytes: number
+  tx_bytes: number
+}
+export type DhcpLease = {
+  mac: string
+  ip: string
+  hostname: string
+  /** Name given on the IP Binding page, if any. */
+  name: string
+  expires: number
+  bound: boolean
+  status: 'active' | 'paused' | 'coinslot' | 'none'
+}
+export type NetworkInfo = {
+  now: number
+  /** The upstream: whichever interface holds the default route (any ISP setup). */
+  wan: {
+    /** netifd interface name (wan, wwan, ...). */
+    iface: string
+    up: boolean
+    /** dhcp, static, pppoe, qmi, ... */
+    proto: string
+    link: 'ethernet' | 'wifi' | 'usb' | 'unknown'
+    /** Physical device (eth1, phy0-sta0, usb0). */
+    phys: string
+    /** Device carrying IP (pppoe-wan for PPPoE; else same as phys). */
+    device: string
+    mac: string
+    carrier: boolean
+    speed_mbps: number
+    mtu: number
+    ip: string
+    mask: number
+    net: string
+    /** private = behind another router's NAT; cgnat = shared by the ISP. */
+    class: 'private' | 'cgnat' | 'public' | 'none'
+    ip6: string
+    /** Empty on point-to-point links (PPPoE, mobile) or when down. */
+    gateway: string
+    dns: string[]
+    uptime_secs: number
+    dhcp_server: string
+    lease_secs: number
+  }
+  lan: {
+    ip: string
+    net: string
+    netmask: string
+    device: string
+    mac: string
+    pool_first: string
+    pool_last: string
+    pool_size: number
+    lease_time: string
+    /** Moved to the fallback range by lan-guard because the upstream used this one. */
+    moved: boolean
+    overlap: boolean
+  }
+  /** address: where customers reach the portal, whatever the LAN range. */
+  portal: { firewall: boolean; guard: boolean; dns: boolean; coinslot: boolean; sessions: number; address: string }
+  interfaces: NetInterface[]
+  leases: DhcpLease[]
+}
+export type PingResult = { ok: boolean; loss_pct: number; avg_ms: number; output: string }
+export type DnsResult = { ok: boolean; addresses: string[]; output: string }
+export type CheckStep = { key: string; label: string; ok: boolean | null; detail: string }
+export const getNetwork = () => apiJson<NetworkInfo>(apiGet('network'))
+export const netPing = (target: string) => apiJson<PingResult>(apiPost('network', { action: 'ping', target }))
+export const netDns = (target: string) => apiJson<DnsResult>(apiPost('network', { action: 'dns', target }))
+export const netCheck = () => apiJson<{ steps: CheckStep[] }>(apiPost('network', { action: 'check' }))
+export const netAction = (action: 'renew-wan' | 'restart-dns' | 'reload-portal') =>
+  apiJson<{}>(apiPost('network', { action }))
+
+export const getTimeRecords =() => apiJson<TimeRecords>(apiGet('time-records'))
+export const deleteTime = (mac: string, kind: 'active' | 'paused') =>
+  apiJson<TimeRecords>(apiPost('time-records', { action: 'delete', mac, kind }))
 export const blockMac = (mac: string) => apiJson<{}>(apiPost('session-action', { action: 'block', mac }))
 export const unblockMac = (mac: string) => apiJson<{}>(apiPost('session-action', { action: 'unblock', mac }))
 

@@ -44,4 +44,5 @@ echo '{"status":"ok","message":"installing firmware - device will reboot shortly
 # Respond first (same pattern as apply-firmware-update / reboot) so the
 # browser gets this before the device goes down. No -n: settings and
 # /etc/pisowifi/data/ (via /etc/sysupgrade.conf) are kept.
-(sleep 2 && sysupgrade -v "$MANUAL_IMAGE") >/dev/null 2>&1 &
+# Sessions' time left goes to flash first (kept by sysupgrade.conf).
+(sleep 2 && sessions_save; sysupgrade -v "$MANUAL_IMAGE") >/dev/null 2>&1 &

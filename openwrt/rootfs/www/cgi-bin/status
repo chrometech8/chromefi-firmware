@@ -83,6 +83,9 @@ portal_bg=0
 session_pesos=0
 [ "$remaining" -gt 0 ] && session_pesos="$(echo "${total_pesos:-0}" | tr -cd '0-9')"
 [ -n "$session_pesos" ] || session_pesos=0
-printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s,"session_pesos":%s}\n' \
+# pause_enabled: whether the portal offers Pause (System page switch).
+pause_enabled=1
+pause_allowed || pause_enabled=0
+printf '{"status":"ok","ip":"%s","mac":"%s","remaining_secs":%s,"awaiting_payment":%s,"coinslot_busy":%s,"blocked":%s,"paused":%s,"paused_remaining_secs":%s,"portal_title":"%s","theme":"%s","portal_bg":%s,"portal_bg_v":%s,"coinslot_online":%s,"internet_online":%s,"relay_active":%s,"relay_remaining_secs":%s,"relay_window_secs":%s,"mbps":%s,"coin_count":%s,"coin_pesos":%s,"session_pesos":%s,"pause_enabled":%s}\n' \
 	"$REMOTE_ADDR" "$mac" "$remaining" "$pending" "$coinslot_busy" "$blocked" "$paused" "$paused_remaining" "$PORTAL_TITLE" "$THEME" "$portal_bg" "$PORTAL_BG_V" "$coinslot_online" "$internet_online" "$(relay_is_active)" "$(relay_remaining_secs)" "$RELAY_ACTIVE_WINDOW_SECS" "${mbps:-0}" "${coin_count:-0}" "${coin_pesos:-0}" \
-	"$session_pesos"
+	"$session_pesos" "$pause_enabled"

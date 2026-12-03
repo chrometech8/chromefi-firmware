@@ -6,6 +6,10 @@ config pisowifi 'settings'
 	option esp32_ip '10.0.0.250'
 	option esp32_mac ''
 	option coinslot_enabled '1'
+	# System > Features & Access. SSH server on (support access, wired port
+	# only); customers may pause their time. '0' turns either off.
+	option ssh_enabled '1'
+	option pause_enabled '1'
 	# Polled by the ESP32 itself every ~2s (GET /cgi-bin/esp32-poll) -
 	# changing these here takes effect without a USB-serial trip. Defaults
 	# match the VendoLabs coinslot board's own silkscreen (coin=15, relay=2).

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Admin: System page switches (config.sh, next to pause_allowed).
+#   GET  -> {"pause_enabled":0|1,"ssh_enabled":0|1,"ssh_running":0|1}
+#   POST {"pause_enabled":0|1} and/or {"ssh_enabled":0|1} -> saves, applies,
+#        then the same as GET.
+# SSH is on by default; off stops the SSH server on every port, wired
+# included (WiFi never reaches it anyway), until this page turns it back
+# on. Locked out with SSH off: openwrt/tools/recovery/FAILSAFE.md.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+fail() {
+	json_header
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+	require_license_or_fail "Your trial has ended. Activate a license under System to make changes."
+	body="$(head -c "${CONTENT_LENGTH:-0}")"
+	changed=""
+	for opt in pause_enabled ssh_enabled; do
+		v="$(echo "$body" | sed -n "s/.*\"$opt\" *: *\([0-9]*\).*/\1/p")"
+		case "$v" in
+		'') continue ;;
+		0 | 1) uci set "pisowifi.settings.$opt=$v"; changed="$changed $opt" ;;
+		*) fail "$opt must be 0 or 1" ;;
+		esac
+	done
+	[ -n "$changed" ] || fail "nothing to change"
+	uci commit pisowifi
+	cfg_dirty
+	case "$changed" in *ssh_enabled*) ssh_apply ;; esac
+	logger -t chromefi "system options changed:$changed"
+fi
+
+cfg_read pause_on pause_enabled
+cfg_read ssh_on ssh_enabled
+[ "$pause_on" = "0" ] || pause_on=1
+# SSH is on unless turned off (config.sh, ssh_apply).
+[ "$ssh_on" = "0" ] || ssh_on=1
+ssh_running=0
+pidof dropbear >/dev/null 2>&1 && ssh_running=1
+
+json_header
+printf '{"status":"ok","pause_enabled":%s,"ssh_enabled":%s,"ssh_running":%s}\n' "$pause_on" "$ssh_on" "$ssh_running"

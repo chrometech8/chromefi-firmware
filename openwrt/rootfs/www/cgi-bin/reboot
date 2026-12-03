@@ -7,4 +7,4 @@ require_admin_auth
 json_header
 echo '{"status":"ok","message":"rebooting"}'
 
-(sleep 2 && reboot) &
+(sleep 2 && sessions_save; reboot) &

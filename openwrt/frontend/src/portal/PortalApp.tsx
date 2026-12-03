@@ -956,7 +956,7 @@ export function PortalApp() {
             to={theme.accent2To}
           />
           <ActionTile icon={<LayersIcon className="size-[22px]" />} label="Packages" onPress={showPackages} from="#1e3a5f" to="#0f2440" />
-          {connected && (
+          {connected && status?.pause_enabled !== 0 && (
             <ActionTile
               icon={<PauseIcon className="size-[22px]" />}
               label={pauseBusy ? 'Pausing...' : 'Pause'}
