@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Badge, Button, Card, CopyButton, Modal, Table, Text, TextField, type TableColumn } from '@ds'
+import { Alert, Badge, Button, Card, CopyButton, Modal, Table, Text, TextField, type TableColumn } from '@ds'
 import { ApiError } from '../../api.ts'
 import { generateVouchers, getRates, getVouchers, revokeVoucher, type Rate, type Voucher } from '../api.ts'
 import { formatPeso } from '../dashboard/model.ts'
@@ -19,6 +19,37 @@ function priceLabel(v: Voucher, rates: Rate[]) {
   return rate !== undefined ? `${formatPeso(rate)} (rate)` : '-'
 }
 
+/** What the last Generate made, for the confirmation under the form. */
+type Generated = { codes: string[]; requested: number; minutes: number; price: number; mbps: number }
+
+function GeneratedSummary({ g }: { g: Generated }) {
+  const n = g.codes.length
+  const each = g.price === 0 ? 'Free' : `${formatPeso(g.price)} each`
+  const total = g.price > 0 && n > 1 ? ` · ${formatPeso(g.price * n)} total` : ''
+  return (
+    <Alert tone="success">
+      <div className="flex flex-col gap-2">
+        <span className="font-medium">
+          {n} {n === 1 ? 'voucher' : 'vouchers'} generated
+        </span>
+        <span>
+          {g.minutes} min · {each}
+          {total} · {g.mbps > 0 ? `${g.mbps} Mbps` : 'coin-rate speed'}
+        </span>
+        {n < g.requested && (
+          <span>
+            You asked for {g.requested}; the router makes at most {n} at a time. Generate again for more.
+          </span>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono">{g.codes.join(', ')}</span>
+          <CopyButton getValue={() => g.codes.join('\n')} label={n === 1 ? 'Copy code' : 'Copy codes'} />
+        </div>
+      </div>
+    </Alert>
+  )
+}
+
 export function VouchersPage() {
   const [vouchers, setVouchers] = useState<Voucher[]>([])
   const [rates, setRates] = useState<Rate[]>([])
@@ -28,6 +59,7 @@ export function VouchersPage() {
   const [mbps, setMbps] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const [generated, setGenerated] = useState<Generated | null>(null)
   const [qrVoucher, setQrVoucher] = useState<Voucher | null>(null)
 
   function refresh() {
@@ -48,6 +80,7 @@ export function VouchersPage() {
 
   async function handleGenerate() {
     setError(undefined)
+    setGenerated(null)
     const cnt = parseInt(count, 10)
     if (!mins || mins <= 0) return setError('Minutes must be positive')
     if (!cnt || cnt <= 0) return setError('Count must be positive')
@@ -63,7 +96,8 @@ export function VouchersPage() {
 
     setBusy(true)
     try {
-      await generateVouchers(mins * 60, cnt, speed, resolved.price)
+      const { codes } = await generateVouchers(mins * 60, cnt, speed, resolved.price)
+      setGenerated({ codes, requested: cnt, minutes: mins, price: resolved.price, mbps: speed })
       refresh()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to generate vouchers')
@@ -168,6 +202,11 @@ export function VouchersPage() {
           </Text>
         </div>
         {error && <span className="text-sm text-danger">{error}</span>}
+        {generated && (
+          <div className="mt-3">
+            <GeneratedSummary g={generated} />
+          </div>
+        )}
       </Card>
 
       <Card>
