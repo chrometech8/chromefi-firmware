@@ -25,8 +25,21 @@
 uci set network.lan='interface'
 uci set network.lan.proto='static'
 uci set network.lan.ipaddr='10.0.0.1'
-uci set network.lan.netmask='255.255.255.0'
+# /16 (10.0.0.0 - 10.0.255.255), not /24: a /24 leaves room for only ~150
+# DHCP addresses, and a busy vendo runs out - new phones then can't join at
+# all. The router stays at 10.0.0.1. Not wider than /16: lan-guard.sh
+# (LAN_PREFIX, same size) needs a private fallback range of that size, and
+# a /8 would also collide with every 10.x upstream.
+uci set network.lan.netmask='255.255.0.0'
 uci commit network
+
+# DHCP pool: 10.0.0.100 - 10.0.255.254 (start/limit are offsets from the
+# network, so this also fits lan-guard's fallback range). 10.0.0.2 - .99
+# stay free for fixed IPs; dnsmasq never hands a reserved address (IP
+# Binding, the coinslot's 10.0.0.250) to anyone else even inside the pool.
+uci set dhcp.lan.start='100'
+uci set dhcp.lan.limit='65435'
+uci commit dhcp
 
 # Without this, uhttpd's stock behavior is a plain 404 for any path that
 # isn't a real file - including every OS's captive-portal probe request

@@ -363,6 +363,11 @@ export const getTransactions = (limit = 100) =>
 export const resetEarnings = () => apiJson<{}>(apiPost('reset-earnings'))
 export const reboot = () => apiJson<{}>(apiPost('reboot'))
 export const shutdown = () => apiJson<{}>(apiPost('shutdown'))
+/** Hard reset (cgi-bin/factory-reset): wipes the router's data and settings
+ * and reboots on the installed firmware. keepLicense carries the license and
+ * the coinslot pairing over. */
+export const factoryReset = (keepLicense: boolean) =>
+  apiJson<{ kept_license: boolean }>(apiPost('factory-reset', { confirm: 'RESET', keep_license: keepLicense }))
 
 /** One device's traffic over a period, and the coins it paid in that period. */
 export type DeviceUsage = { mac: string; down: number; up: number; paid: number }
