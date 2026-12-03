@@ -52,6 +52,16 @@ get_device_mac() {
 	echo "$mac" | tr 'a-z' 'A-Z'
 }
 
+# Echoes the running ChromeFi firmware version (/etc/chromefi-version,
+# stamped at image build), reduced to version-label characters so it can go
+# straight into a JSON body. Sent with every license/trial check-in so
+# ChromeFi Manager can show owners and admins which machines need updating.
+get_firmware_version() {
+	v=""
+	[ -r /etc/chromefi-version ] && read -r v < /etc/chromefi-version
+	printf '%s' "$v" | tr -cd 'A-Za-z0-9._+-' | cut -c1-50
+}
+
 # Hex sha256 of "<started>:<mac>:<salt>". See LICENSE_SEAL_SALT's comment
 # above for exactly how much (or little) protection this buys.
 license_seal() {
@@ -80,7 +90,7 @@ license_sync_trial_with_server() {
 		return
 	}
 
-	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started}"
+	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started,\"firmware_version\":\"$(get_firmware_version)\"}"
 	resp="$(curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/trial-seen/" 2>/dev/null)"
 	if [ -z "$resp" ]; then
 		echo "$candidate_started"
@@ -267,7 +277,7 @@ license_remote_check() {
 	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true' || return 0
 
 	device_mac="$(get_device_mac)"
-	post_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\"}"
+	post_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\"}"
 
 	resp="$(curl -s -m "$timeout_secs" -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/validate/" 2>/dev/null)"
 	[ -z "$resp" ] && return 0
