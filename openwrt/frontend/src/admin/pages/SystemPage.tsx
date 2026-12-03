@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Card, Text, TextField } from '@ds'
 import { ApiError } from '../../api.ts'
+import { HardResetCard } from './HardResetCard.tsx'
 import { SystemOptionsCard } from './SystemOptionsCard.tsx'
 import {
   activateLicense,
@@ -460,6 +461,8 @@ export function SystemPage() {
           </Button>
         </div>
       </Card>
+
+      <HardResetCard />
     </div>
   )
 }

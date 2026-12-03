@@ -1,0 +1,81 @@
+#!/bin/sh
+# Admin: hard reset. POST {"confirm":"RESET","keep_license":true|false}.
+#
+# Erases everything stored on the router - settings, WiFi, rates, vouchers,
+# sales, sessions, admin password - and reboots into the firmware that is
+# installed now (the read-only image is not touched, so it stays on the
+# latest .bin that was flashed). This is OpenWrt's own factoryreset, the same
+# one the physical reset button runs when held for 5+ seconds.
+#
+# keep_license (default true) carries the license activation and the ESP32
+# coinslot pairing over the reset, so the machine is back selling without a
+# site visit to re-pair the coinslot or a trip to re-enter the key. They are
+# written into a uci-defaults script inside /overlay/sysupgrade.tgz, which
+# the wipe-on-next-mount keeps and preinit unpacks on boot (the same path
+# sysupgrade uses to keep config), and which runs after the 99-chromefi-*
+# defaults. If that ever fails, the result is a plain full reset.
+
+. /etc/pisowifi/admin-common.sh
+require_admin_auth
+
+json_header
+
+fail() {
+	printf '{"status":"error","message":"%s"}\n' "$1"
+	exit 0
+}
+
+[ "$REQUEST_METHOD" = "POST" ] || fail "use POST"
+
+body="$(head -c "${CONTENT_LENGTH:-0}")"
+confirm="$(echo "$body" | sed -n 's/.*"confirm" *: *"\([^"]*\)".*/\1/p')"
+[ "$confirm" = "RESET" ] || fail "type RESET to confirm"
+
+keep=1
+echo "$body" | grep -q '"keep_license" *: *false' && keep=0
+
+KEEP_KEYS="license_status license_key license_trial_started_at license_trial_device_mac
+license_trial_seal license_trial_synced license_last_checked_at
+shared_secret esp32_ip esp32_mac esp32_coin_pin esp32_relay_pin coinslot_enabled"
+
+archive=/tmp/chromefi-reset.tgz
+rm -f "$archive"
+if [ "$keep" = "1" ]; then
+	stage=/tmp/chromefi-reset.stage
+	rm -rf "$stage"
+	(
+		umask 077
+		mkdir -p "$stage/etc/uci-defaults"
+		script="$stage/etc/uci-defaults/zz-chromefi-restore"
+		echo '# Written by cgi-bin/factory-reset: what the hard reset kept.' > "$script"
+		for k in $KEEP_KEYS; do
+			v="$(uci -q get "pisowifi.settings.$k")" || continue
+			[ -n "$v" ] || continue
+			# Single-quote for sh; a quote inside becomes '\''.
+			v="$(printf '%s' "$v" | sed "s/'/'\\\\''/g")"
+			printf "uci set pisowifi.settings.%s='%s'\n" "$k" "$v" >> "$script"
+		done
+		echo 'uci commit pisowifi' >> "$script"
+		# Only the file: directory entries would carry this umask onto the
+		# real /etc when preinit unpacks the archive at /.
+		tar czf "$archive" -C "$stage" etc/uci-defaults/zz-chromefi-restore
+	) || fail "could not save the license to keep - nothing was reset"
+	rm -rf "$stage"
+	[ -s "$archive" ] || fail "could not save the license to keep - nothing was reset"
+fi
+
+printf '{"status":"ok","kept_license":%s}\n' "$([ "$keep" = 1 ] && echo true || echo false)"
+
+# After the response is out. The archive goes in after the wipe, at the top
+# of the overlay (not upper/), which is where the next mount keeps it.
+(
+	sleep 2
+	logger -t chromefi "hard reset from the admin page (kept license: $keep)"
+	if factoryreset -y; then
+		[ -f "$archive" ] && cp "$archive" /overlay/sysupgrade.tgz
+		sync
+		reboot
+	else
+		logger -t chromefi "hard reset failed: factoryreset returned an error"
+	fi
+) >/dev/null 2>&1 </dev/null &
