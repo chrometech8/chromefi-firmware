@@ -107,7 +107,7 @@ export type DashboardData = {
     wifi_up: boolean
     coinslot_online: boolean
     coinslot_enabled: boolean
-    license: 'trial' | 'active' | 'expired'
+    license: LicenseState
     license_checked_at: number
     version: string
   }
@@ -134,7 +134,10 @@ export type Voucher = {
   price: number | null
 }
 
-export type LicenseState = 'trial' | 'active' | 'expired'
+/** unverified: activated, but not confirmed with ChromeFi Manager for
+ * LICENSE_OFFLINE_DAYS - restricted like expired until it is again. */
+export type LicenseState = 'trial' | 'active' | 'expired' | 'unverified'
+export const LICENSE_OFFLINE_DAYS = 7
 
 export type LicenseStatus = {
   state: LicenseState

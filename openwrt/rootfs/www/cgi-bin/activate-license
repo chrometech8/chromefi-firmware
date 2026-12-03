@@ -77,5 +77,7 @@ case "$reason" in
 	not_found) fail "That license key isn't valid for this device." ;;
 	suspended) fail "This license has been suspended. Contact ChromeFi support." ;;
 	revoked) fail "This license has been revoked. Contact ChromeFi support." ;;
+	expired) fail "This license has expired. Contact ChromeFi support." ;;
+	device_already_licensed) fail "This router already has another license key. Press Revoke on it in ChromeFi Manager's Machines page first." ;;
 	*) fail "Couldn't reach the license server. Try again." ;;
 esac

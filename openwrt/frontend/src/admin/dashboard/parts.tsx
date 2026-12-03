@@ -1,8 +1,15 @@
 import type { ReactNode } from 'react'
 import { Card, Text } from '@ds'
-import type { DashboardData } from '../api.ts'
+import { LICENSE_OFFLINE_DAYS, type DashboardData, type LicenseState } from '../api.ts'
 import type { ViewKey } from '../navItems.tsx'
 import { formatDuration, formatPeso } from './model.ts'
+
+const LICENSE_LABELS = {
+  active: 'Active',
+  trial: 'Trial',
+  expired: 'Expired',
+  unverified: 'Not confirmed',
+} satisfies Record<LicenseState, string>
 
 export type Navigate = (view: ViewKey) => void
 
@@ -151,7 +158,7 @@ export function healthItems(d: DashboardData): HealthItem[] {
     {
       label: 'License',
       tone: h.license === 'active' ? 'good' : h.license === 'trial' ? 'info' : 'critical',
-      status: h.license === 'active' ? 'Active' : h.license === 'trial' ? 'Trial' : 'Expired',
+      status: LICENSE_LABELS[h.license],
     },
     {
       label: 'Cloud check',
@@ -171,6 +178,13 @@ export function buildAlerts(d: DashboardData): Alert[] {
   if (!h.portal_up) out.push({ tone: 'critical', title: 'Captive portal isn’t running', detail: 'Restart the router from System if this doesn’t clear in a minute.' })
   if (!h.wifi_up) out.push({ tone: 'critical', title: 'WiFi is not broadcasting', detail: 'Customers can’t see the network.' })
   if (h.license === 'expired') out.push({ tone: 'critical', title: 'License expired', detail: 'Customers can’t start new sessions. Activate a license under System.' })
+  if (h.license === 'unverified')
+    out.push({ tone: 'critical', title: 'License not confirmed', detail: `The router hasn’t reached ChromeFi Manager for ${LICENSE_OFFLINE_DAYS} days, so customers can’t start new sessions. Connect it to the internet: it unlocks within a few minutes.` })
+  const sinceCheck = h.license_checked_at ? d.now - h.license_checked_at : 0
+  if (h.license === 'active' && sinceCheck > 2 * 86400) {
+    const daysLeft = Math.max(1, Math.ceil((LICENSE_OFFLINE_DAYS * 86400 - sinceCheck) / 86400))
+    out.push({ tone: 'warning', title: 'License not confirmed recently', detail: `The router hasn’t reached ChromeFi Manager for ${formatDuration(sinceCheck)}. It locks in about ${daysLeft} day${daysLeft === 1 ? '' : 's'} unless it does.` })
+  }
   if (h.coinslot_enabled && !h.coinslot_online)
     out.push({ tone: 'warning', title: 'Coinslot not responding', detail: 'Coins can’t be accepted. New setup? Pair it on the Coinslot page. Otherwise check the ESP32’s power and WiFi link.' })
   if (h.flash_used_pct >= 80) out.push({ tone: 'warning', title: `Storage ${h.flash_used_pct}% full`, detail: 'Logs and settings may stop saving when it fills.' })

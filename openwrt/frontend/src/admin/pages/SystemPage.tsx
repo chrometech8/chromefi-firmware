@@ -12,6 +12,7 @@ import {
   checkFirmwareUpdate,
   discardManualFirmware,
   getLicenseStatus,
+  LICENSE_OFFLINE_DAYS,
   getSystemHealth,
   reboot,
   saveSettings,
@@ -416,6 +417,7 @@ export function SystemPage() {
             {license?.state === 'active' && <Badge tone="success">Active</Badge>}
             {license?.state === 'trial' && <Badge tone="accent">Trial — {formatTrialRemaining(liveSecondsLeft)}</Badge>}
             {license?.state === 'expired' && <Badge tone="danger">Trial expired</Badge>}
+            {license?.state === 'unverified' && <Badge tone="danger">Not confirmed</Badge>}
             {license?.license_key && <span className="text-sm text-text">Key: {license.license_key}</span>}
           </div>
 
@@ -426,7 +428,7 @@ export function SystemPage() {
             </Text>
           )}
 
-          {license?.state === 'active' && (
+          {(license?.state === 'active' || license?.state === 'unverified') && (
             <MachineAliasField
               key={license.alias}
               alias={license.alias}
@@ -443,6 +445,14 @@ export function SystemPage() {
             <Alert tone="warning">
               Your trial has ended. Settings, WiFi Rates, Vouchers, and the client coinslot/voucher redemption are
               blocked until a license is activated below.
+            </Alert>
+          )}
+
+          {license?.state === 'unverified' && (
+            <Alert tone="warning">
+              This router hasn't been able to confirm its license with ChromeFi Manager for {LICENSE_OFFLINE_DAYS} days, so
+              Settings, WiFi Rates, Vouchers, and the client coinslot/voucher redemption are blocked. Connect it to the
+              internet: it unlocks within a few minutes, no new key needed.
             </Alert>
           )}
 

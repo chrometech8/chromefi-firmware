@@ -29,6 +29,33 @@
 TRIAL_DAYS=3
 TRIAL_SECONDS=$(( TRIAL_DAYS * 86400 ))
 
+# An activated license is only trusted this long without hearing back from
+# ChromeFi Manager (license_last_checked_at, set by every answer to a
+# check, good or bad). Otherwise a router that can't - or is kept from -
+# reaching the Manager would stay licensed forever, even after its key was
+# released and activated on another machine. Past it the state is
+# "unverified": restricted like an expired trial, and it clears by itself
+# within minutes of the Manager answering again (heartbeat.sh runs the
+# check, as does opening the System page).
+LICENSE_OFFLINE_DAYS=7
+LICENSE_OFFLINE_SECONDS=$(( LICENSE_OFFLINE_DAYS * 86400 ))
+
+# license_unverified: true when the active license has gone
+# LICENSE_OFFLINE_DAYS without an answer from the Manager. A clock behind
+# the last check (just booted, not set yet) never counts against it. A
+# router activated before this check existed, with no check on record,
+# starts counting from now rather than from 1970.
+license_unverified() {
+	cfg_read _lu_checked license_last_checked_at
+	case "$_lu_checked" in ''|*[!0-9]*)
+		_lu_checked="$(now)"
+		cfg_dirty; uci set pisowifi.settings.license_last_checked_at="$_lu_checked"
+		uci commit pisowifi
+		;;
+	esac
+	[ $(( $(now) - _lu_checked )) -gt "$LICENSE_OFFLINE_SECONDS" ]
+}
+
 # Fixed salt baked into this (open) firmware source, mixed into the trial
 # seal below. This is a SOFT DETERRENT ONLY: anyone who can read this
 # source can recompute a valid seal for any started_at/mac they like, so
@@ -179,12 +206,17 @@ license_resync_trial_if_needed() {
 	fi
 }
 
-# Echoes exactly one of: trial / expired / active.
+# Echoes exactly one of: trial / expired / active / unverified (active, but
+# not confirmed with ChromeFi Manager for LICENSE_OFFLINE_DAYS).
 license_state() {
 	cfg_read status license_status
 	cfg_read key license_key
 	if [ "$status" = "active" ] && [ -n "$key" ]; then
-		echo active
+		if license_unverified; then
+			echo unverified
+		else
+			echo active
+		fi
 		return
 	fi
 
@@ -247,13 +279,13 @@ license_seconds_left() {
 	echo "$remaining"
 }
 
-# Echoes 1 only when license_state is "expired" (0 for trial or active).
+# Echoes 1 when license_state is "expired" or "unverified" (0 for trial or
+# active).
 license_is_restricted() {
-	if [ "$(license_state)" = "expired" ]; then
-		echo 1
-	else
-		echo 0
-	fi
+	case "$(license_state)" in
+		expired|unverified) echo 1 ;;
+		*) echo 0 ;;
+	esac
 }
 
 # Re-validates the currently-stored license_key against ChromeFi Manager
@@ -312,6 +344,14 @@ require_license_or_fail() {
 	msg="$1"
 	[ -z "$msg" ] && msg="Your trial has ended. Activate a license under System to make changes."
 	if [ "$(license_is_restricted)" = "1" ]; then
+		# The admin-facing message is about the trial; an unverified
+		# license needs the internet, not a new key. (The client-facing
+		# one stays generic either way.)
+		case "$msg" in *trial*)
+			[ "$(license_state)" = "unverified" ] &&
+				msg="This router hasn't been able to confirm its license with ChromeFi Manager for $LICENSE_OFFLINE_DAYS days. Connect it to the internet: it unlocks within a few minutes."
+			;;
+		esac
 		json_header
 		printf '{"status":"error","code":"license_required","message":"%s"}\n' "$msg"
 		exit 0

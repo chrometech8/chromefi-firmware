@@ -93,8 +93,20 @@ heartbeat_post() {
 		fi
 	fi
 	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias}"
-	_hb_resp="$(curl -sf -m 15 -X POST -H 'Content-Type: application/json' -d "$_hb_body" \
-		"${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
+	_hb_resp="$(curl -s -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
+		-d "$_hb_body" "${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
+	_hb_code="$(printf '%s' "$_hb_resp" | tail -n 1)"
+	_hb_resp="$(printf '%s' "$_hb_resp" | sed '$d')"
+	if [ "$_hb_code" = "404" ]; then
+		# The Manager no longer knows this key + router pair: the key was
+		# released (Revoke) or transferred, maybe to another machine. Check
+		# the license now instead of at the next 6-hourly check, so this
+		# router stops using it within minutes. The check itself only acts
+		# on a real answer from the Manager.
+		license_remote_check 15 >/dev/null 2>&1
+		return 0
+	fi
+	case "$_hb_code" in 2??) ;; *) return 1 ;; esac
 	# Delivered: the manager has the error now.
 	[ -n "$_hb_err" ] && rm -f "$HEARTBEAT_ERROR_FILE"
 	alias_sync "$_hb_resp" >/dev/null 2>&1
@@ -102,6 +114,14 @@ heartbeat_post() {
 }
 
 target="$(heartbeat_post)" || exit 1
+
+# The Manager answers, so the license can be confirmed: keep the last check
+# fresh (and lift an "unverified" lock - license.sh - within minutes of
+# the connection coming back) instead of waiting for the 6-hourly one.
+cfg_dirty
+cfg_read _hb_checked license_last_checked_at
+case "$_hb_checked" in ''|*[!0-9]*) _hb_checked=0 ;; esac
+[ $(( $(now) - _hb_checked )) -gt 86400 ] && license_remote_check 15 >/dev/null 2>&1
 [ -z "$target" ] && exit 0
 
 current="$(get_firmware_version)"
