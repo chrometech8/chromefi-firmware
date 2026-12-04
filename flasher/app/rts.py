@@ -12,26 +12,32 @@ openwrt/tools/recovery/chromefi_to_stock.py, plus the license guard:
      whose license is suspended, expired or revoked, gets nothing.
   3. Check the image (pinned SHA-256, uImage header, end marker, size).
   4. The technician types the router's MAC to confirm.
-  5. Upload to /tmp, check the SHA-256 there, `sysupgrade -T -F -n`.
+  5. Upload to /tmp, check the SHA-256 there, `sysupgrade -T -F -n`. The
+     image goes with a tiny settings bundle (-f, see stock_first_boot_bundle)
+     that sets stock's Wi-Fi country to US on its first boot.
   6. Free the router's license in Manager (POST /api/downloads/stock/release/),
      so the key can be activated on another machine. If that fails, the
      upload is removed and nothing is written.
-  7. `sysupgrade -F -n`. sysupgrade writes only the firmware area, so
+  7. `sysupgrade -F -n -f <bundle>`. sysupgrade writes only the firmware area, so
      U-Boot, ART (MACs, radio calibration) and nvram stay as they are.
   8. Wait for stock at 192.168.10.1 and check it answers with the same MAC.
      The tool gives the PC's adapter to the router 192.168.10.50/24 for the
      check once the flash has started (one UAC prompt, asked beforehand),
-     and puts it back as it was (DHCP included) when the run ends.
+     and leaves it there so stock's web page opens over the cable; it is put
+     back as it was (DHCP included) when the next run starts or the Flasher
+     closes.
 
 Only Manager accounts with the admin or technician role may use it.
 The root password is typed per run and never stored.
 """
 
 import hashlib
+import io
 import os
 import re
 import socket
 import subprocess
+import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
@@ -50,6 +56,31 @@ BOARD = "comfast,cf-ew71-v2"
 FIRMWARE_SIZE = 0xFD0000
 STOCK_IP = "192.168.10.1"
 REMOTE_PATH = "/tmp/stock.bin"
+REMOTE_BUNDLE_PATH = "/tmp/stock-first-boot.tgz"
+
+# Stock V2.6.1.6 writes `option country CN` and `channel auto` into its
+# Wi-Fi config on first boot (lib/wifi/mac80211.sh) and announces CN in its
+# beacons (hostapd ieee80211d=1). That lets auto channel land on 12 or 13,
+# which many PCs never scan (the stock SSID is then visible to phones only),
+# and PCs that follow 802.11d (Realtek's default) take CN's channel rules
+# from it, which hides 5 GHz networks on 100-144 from them: a client's own
+# Wi-Fi seems to vanish. US (one of the three countries stock's own Wi-Fi
+# page offers) keeps auto channel on 1-11 and matches what PCs assume.
+STOCK_WIFI_COUNTRY = "US"
+
+# Runs once on stock's first boot: /etc/init.d/boot generates the Wi-Fi
+# config, then sources each /etc/uci-defaults file and deletes it when it
+# succeeds. The settings bundle carrying it is unpacked by stock's preinit
+# (80_mount_root) before that, and stock deletes the bundle itself at the end
+# of boot (init.d/done). Nothing else in stock's factory state changes; a
+# factory reset on stock brings CN back.
+_STOCK_FIRST_BOOT_SCRIPT = f"""# ChromeFi rts tool: stock announces CN by default; see flasher/app/rts.py.
+for radio in $(uci -q show wireless | grep '=wifi-device$' | cut -d. -f2 | cut -d= -f1); do
+	uci -q set wireless.$radio.country={STOCK_WIFI_COUNTRY}
+done
+uci -q commit wireless
+exit 0
+"""
 WAIT_SECONDS = 300
 
 # What Manager's refusal reasons mean to a technician.
@@ -263,8 +294,33 @@ def check_image(data: bytes) -> str:
     return sha
 
 
+def stock_first_boot_bundle() -> bytes:
+    """The sysupgrade -f settings bundle: just the one-time script above,
+    at etc/uci-defaults/ (unpacked in / by stock's preinit)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+        for name in ("etc", "etc/uci-defaults"):
+            entry = tarfile.TarInfo(name)
+            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(entry)
+        body = _STOCK_FIRST_BOOT_SCRIPT.encode("ascii")
+        entry = tarfile.TarInfo("etc/uci-defaults/99-chromefi-wifi-country")
+        entry.size, entry.mode = len(body), 0o755
+        tar.addfile(entry, io.BytesIO(body))
+    return buf.getvalue()
+
+
+def _upload(cli: paramiko.SSHClient, path: str, data: bytes) -> None:
+    stdin, out, err = cli.exec_command(f"cat > {path}")
+    stdin.write(data)
+    stdin.channel.shutdown_write()
+    if out.channel.recv_exit_status() != 0:
+        raise RtsError(f"Upload failed: {err.read().decode(errors='replace')}")
+
+
 def upload_and_test(cli: paramiko.SSHClient, data: bytes, sha: str,
                     progress_fn: Callable[[float], None]) -> str:
+    _upload(cli, REMOTE_BUNDLE_PATH, stock_first_boot_bundle())
     stdin, out, err = cli.exec_command(f"cat > {REMOTE_PATH}")
     chunk = 32768
     for i in range(0, len(data), chunk):
@@ -277,7 +333,7 @@ def upload_and_test(cli: paramiko.SSHClient, data: bytes, sha: str,
     if rsha.split()[:1] != [sha]:
         remove_upload(cli)
         raise RtsError("The SHA-256 on the router does not match; removed the upload. Nothing was changed.")
-    rc, o, e = _run(cli, f"sysupgrade -T -F -n {REMOTE_PATH} 2>&1")
+    rc, o, e = _run(cli, f"sysupgrade -T -F -n -f {REMOTE_BUNDLE_PATH} {REMOTE_PATH} 2>&1")
     if rc != 0:
         remove_upload(cli)
         raise RtsError(f"sysupgrade's test refused the image ({(o or e)[:200]}); removed the upload.")
@@ -286,14 +342,18 @@ def upload_and_test(cli: paramiko.SSHClient, data: bytes, sha: str,
 
 def remove_upload(cli: paramiko.SSHClient) -> None:
     try:
-        _run(cli, f"rm -f {REMOTE_PATH}", timeout=15)
+        _run(cli, f"rm -f {REMOTE_PATH} {REMOTE_BUNDLE_PATH}", timeout=15)
     except (OSError, paramiko.SSHException):
         pass
 
 
 def start_flash(cli: paramiko.SSHClient) -> None:
     # Detached so the SSH session can close before sysupgrade kills it.
-    _run(cli, f"(sleep 1; sysupgrade -F -n {REMOTE_PATH}) >/dev/null 2>&1 </dev/null &", timeout=15)
+    # -f overrides -n for the settings: only the first-boot bundle is
+    # carried over (written after the image, where stock's settings area
+    # starts), none of ChromeFi's own config.
+    _run(cli, f"(sleep 1; sysupgrade -F -n -f {REMOTE_BUNDLE_PATH} {REMOTE_PATH}) >/dev/null 2>&1 </dev/null &",
+         timeout=15)
     cli.close()
 
 
