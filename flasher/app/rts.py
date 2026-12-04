@@ -19,6 +19,9 @@ openwrt/tools/recovery/chromefi_to_stock.py, plus the license guard:
   7. `sysupgrade -F -n`. sysupgrade writes only the firmware area, so
      U-Boot, ART (MACs, radio calibration) and nvram stay as they are.
   8. Wait for stock at 192.168.10.1 and check it answers with the same MAC.
+     If the PC's adapter to the router has a fixed address, the tool adds
+     192.168.10.50/24 to it for the run (one UAC prompt) and removes it
+     again at the end.
 
 Only Manager accounts with the admin or technician role may use it.
 The root password is typed per run and never stored.
@@ -29,8 +32,10 @@ import os
 import re
 import socket
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 import paramiko
@@ -271,6 +276,110 @@ def start_flash(cli: paramiko.SSHClient) -> None:
     cli.close()
 
 
+STOCK_PC_IP = "192.168.10.50"
+# The elevated helper takes the address away again when the run ends (the
+# Flasher creates the flag file), or after this long if the Flasher never
+# does (closed or crashed mid-run).
+STOCK_PC_IP_MAX_MINUTES = 15
+
+# Runs elevated (one UAC prompt): add the address, wait for the flag file,
+# remove the address. One script so the technician is asked only once.
+_STOCK_IP_SCRIPT = r"""
+param([int]$Index, [string]$Ip, [string]$Flag, [string]$Log, [int]$Minutes)
+try {
+    New-NetIPAddress -InterfaceIndex $Index -IPAddress $Ip -PrefixLength 24 -ErrorAction Stop | Out-Null
+    Set-Content -Path $Log -Value "added" -Encoding ASCII
+} catch {
+    Set-Content -Path $Log -Value ("failed: " + $_.Exception.Message) -Encoding ASCII
+    exit 1
+}
+$deadline = (Get-Date).AddMinutes($Minutes)
+while (-not (Test-Path $Flag) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+Remove-NetIPAddress -InterfaceIndex $Index -IPAddress $Ip -Confirm:$false -ErrorAction SilentlyContinue
+Add-Content -Path $Log -Value "removed" -Encoding ASCII
+Remove-Item -Path $Flag -ErrorAction SilentlyContinue
+"""
+
+
+def _powershell(command: str, timeout: int = 20) -> str:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True, text=True, timeout=timeout, creationflags=flags,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+class StockAddress:
+    """A temporary 192.168.10.50/24 on the PC's adapter to the router, so the
+    tool can reach stock at 192.168.10.1 after the flash. `release()` (call
+    it when the run ends, however it ends) has the elevated helper remove it."""
+
+    def __init__(self, flag: Path | None):
+        self._flag = flag
+
+    def release(self) -> None:
+        if self._flag is not None:
+            try:
+                self._flag.write_text("done", encoding="ascii")
+            except OSError:
+                pass
+            self._flag = None
+
+
+def add_stock_address(cli: paramiko.SSHClient, log: Callable[[str], None]) -> StockAddress:
+    """Best effort: on any problem it logs how to do it by hand and the run
+    goes on (it then just ends "unverified" instead of checking the MAC)."""
+    if os.name != "nt":
+        return StockAddress(None)
+    local_ip = cli.get_transport().sock.getsockname()[0]
+    info = _powershell(
+        f"$a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress '{local_ip}' -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1; if (-not $a) { exit }; "
+        "$i = Get-NetIPInterface -InterfaceIndex $a.InterfaceIndex -AddressFamily IPv4; "
+        "$has = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.10.*' }).Count; "
+        "'{0}|{1}|{2}|{3}' -f $a.InterfaceIndex, $a.InterfaceAlias, $i.Dhcp, $has"
+    )
+    parts = info.split("|")
+    if len(parts) != 4 or not parts[0].isdigit():
+        log(f"   Could not find the network adapter with {local_ip}; to check stock automatically, give it "
+            f"{STOCK_PC_IP}/24 by hand.")
+        return StockAddress(None)
+    index, alias, dhcp, has = parts
+    if has != "0":
+        log("   This PC already has a 192.168.10.x address; it can reach stock as it is.")
+        return StockAddress(None)
+    if dhcp.lower() == "enabled":
+        log(f"   {alias} gets its address by DHCP; stock's DHCP will give it a 192.168.10.x address "
+            "after the reboot.")
+        return StockAddress(None)
+
+    work = Path(tempfile.mkdtemp(prefix="chromefi-rts-ip-"))
+    script, flag, result = work / "stock-ip.ps1", work / "done.flag", work / "result.txt"
+    script.write_text(_STOCK_IP_SCRIPT, encoding="utf-8")
+    args = (f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}" -Index {index} '
+            f'-Ip {STOCK_PC_IP} -Flag "{flag}" -Log "{result}" -Minutes {STOCK_PC_IP_MAX_MINUTES}')
+    log(f"   Adding {STOCK_PC_IP}/24 to {alias} for this run (Windows asks for permission)...")
+    import ctypes  # Windows only; ShellExecute "runas" is what shows the UAC prompt
+    rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", args, None, 0)
+    if rc <= 32:
+        log(f"   Not added (permission refused or unavailable). To check stock automatically, give {alias} "
+            f"{STOCK_PC_IP}/24 by hand.")
+        return StockAddress(None)
+    deadline = time.time() + 60
+    while time.time() < deadline and not result.exists():
+        time.sleep(0.5)
+    outcome = result.read_text(encoding="ascii", errors="replace").strip() if result.exists() else ""
+    if outcome.startswith("added"):
+        log(f"   Added {STOCK_PC_IP}/24 to {alias}; it is removed again when this run ends.")
+        return StockAddress(flag)
+    log(f"   Could not add {STOCK_PC_IP}/24 to {alias} ({outcome or 'no answer'}). To check stock "
+        "automatically, add it by hand.")
+    return StockAddress(None)
+
+
 def _http_up(ip: str) -> bool:
     try:
         with socket.create_connection((ip, 80), timeout=3) as s:
@@ -312,7 +421,6 @@ def wait_for_stock(mac: str, log: Callable[[str], None], progress_fn: Callable[[
             return "mac-mismatch"
         time.sleep(5)
     log(f"   No answer from {STOCK_IP} after {wait} s.")
-    log("   If this PC has no 192.168.10.x address, give it one (e.g. 192.168.10.50/24) and open "
-        "http://192.168.10.1. If the router never comes back, it needs serial recovery "
-        "(openwrt/tools/recovery/README.md).")
+    log("   Open http://192.168.10.1 from a PC with a 192.168.10.x address to check it. If the router "
+        "never comes back, it needs serial recovery (openwrt/tools/recovery/README.md).")
     return "unverified"

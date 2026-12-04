@@ -1024,6 +1024,7 @@ class App(ctk.CTk):
 
         result = "failed"
         cli = None
+        stock_address = None
         try:
             say(f"=== Chromefi-rts tool{' (test only)' if dry_run else ''}: {host} ===")
             stage(0.02, "Connecting over SSH...")
@@ -1058,6 +1059,11 @@ class App(ctk.CTk):
                 say("Cancelled: nothing was changed.")
                 result = "cancelled"
                 return
+
+            if not dry_run:
+                # Now, while the technician is at the PC for the UAC prompt.
+                stage(0.15, "Preparing this PC to reach stock at 192.168.10.1...")
+                stock_address = rts.add_stock_address(cli, say)
 
             stage(0.15, "Uploading the stock image...")
             say(f"Uploading to {rts.REMOTE_PATH}...")
@@ -1110,6 +1116,8 @@ class App(ctk.CTk):
         finally:
             if cli is not None:
                 cli.close()
+            if stock_address is not None:
+                stock_address.release()
             self._save_rts_log(unit, result, lines)
             self.log_queue.put(_RtsDone(result))
 

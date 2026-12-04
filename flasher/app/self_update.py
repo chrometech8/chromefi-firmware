@@ -122,21 +122,37 @@ def launch_updater_and_exit_soon(staged_dir: Path, app_dir: Path) -> None:
     marker = app_dir / UPDATE_FAILED_MARKER
     script = Path(tempfile.gettempdir()) / f"chromefi-flasher-update-{pid}.cmd"
 
+    # Full System32 paths: the helper must not pick up a same-named tool
+    # (Git's find/timeout) from PATH. `ping` is the delay because `timeout`
+    # refuses to run without a console, and this helper has none.
+    sys32 = r"%SystemRoot%\System32"
     script.write_text(
         "@echo off\r\n"
         "rem ChromeFi Flasher self-update helper (auto-generated, deletes itself).\r\n"
         ":wait\r\n"
-        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n'
-        f'robocopy "{staged_dir}" "{app_dir}" /E /R:5 /W:1 /XF last_config.json /NFL /NDL /NJH /NJS /NP >nul\r\n'
+        f'"{sys32}\\tasklist.exe" /FI "PID eq {pid}" /NH 2>nul | "{sys32}\\find.exe" " {pid} " >nul'
+        f' && ("{sys32}\\ping.exe" -n 2 127.0.0.1 >nul & goto wait)\r\n'
+        f'"{sys32}\\Robocopy.exe" "{staged_dir}" "{app_dir}" /E /R:5 /W:1 /XF last_config.json'
+        " /NFL /NDL /NJH /NJS /NP >nul\r\n"
         f'if %ERRORLEVEL% GEQ 8 (echo The update could not be copied into this folder. > "{marker}")\r\n'
         f'start "" "{app_dir / EXE_NAME}"\r\n'
         f'rmdir /s /q "{work_dir}" >nul 2>&1\r\n'
         '(goto) 2>nul & del "%~f0"\r\n',
         encoding="utf-8",
+        # The lines already end in \r\n. Without newline="" Python's text
+        # mode turns each \n into \r\n again, giving \r\r\n, and cmd then
+        # can't find the ":wait" label: the helper quits at its first
+        # "goto wait" (while the old app is still closing), so the update is
+        # never copied and the app never reopens.
+        newline="",
     )
 
+    # A hidden console (CREATE_NO_WINDOW), not none: under DETACHED_PROCESS
+    # tasklist hangs in the wait loop, so the helper never got past it
+    # (v1.0.6 and earlier: the update was never copied and the app never
+    # reopened). The helper still outlives this process either way.
     flags = 0
-    for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):
+    for name in ("CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):
         flags |= getattr(subprocess, name, 0)
     subprocess.Popen(["cmd.exe", "/c", str(script)], creationflags=flags, close_fds=True,
                      cwd=tempfile.gettempdir())
