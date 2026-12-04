@@ -91,14 +91,25 @@ if len(data) > FIRMWARE_SIZE:
 say("   uImage header, end marker, size: OK")
 
 # 2. Log in
-password = os.environ.get("CHROMEFI_ROOT_PASS") or getpass.getpass(f"{a.user}@{a.host} password: ")
 say(f"== connecting to {a.user}@{a.host}")
 cli = paramiko.SSHClient()
 cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # host keys change on every reflash; bench use
-try:
-    cli.connect(a.host, username=a.user, password=password, timeout=10, look_for_keys=False, allow_agent=False)
-except Exception as e:
-    fail(f"SSH login failed: {e}. Is the PC wired to the router, SSH on, and the address/password right?")
+from_env = os.environ.get("CHROMEFI_ROOT_PASS")
+for attempt in range(1 if from_env else 3):
+    password = from_env or getpass.getpass(f"{a.user}@{a.host} password: ")
+    if any(ord(c) < 32 for c in password):
+        # Ctrl+V at a hidden prompt in Windows PowerShell types ^V instead of pasting.
+        say("   that contained an invisible control character: Ctrl+V doesn't paste here. Right-click to paste, or type it.")
+        continue
+    try:
+        cli.connect(a.host, username=a.user, password=password, timeout=10, look_for_keys=False, allow_agent=False)
+        break
+    except paramiko.AuthenticationException:
+        say("   wrong password" + ("" if from_env else " (right-click pastes; Ctrl+V doesn't)"))
+    except Exception as e:
+        fail(f"cannot reach {a.host}: {e}. Is the PC wired to the router's LAN side and on 10.0.0.x, with SSH on?")
+else:
+    fail("SSH login failed. Check the root password (CHROMEFI_ROOT_PASS, if set, is used as is).")
 hk = cli.get_transport().get_remote_server_key()
 say(f"   host key {hk.get_name()} {hk.fingerprint}")
 

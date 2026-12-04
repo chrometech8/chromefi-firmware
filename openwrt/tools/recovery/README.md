@@ -21,7 +21,7 @@ Tested on that unit the same day:
 - stock → ChromeFi v1.0.31 through the stock web UI: works (see the notes in [Step 4](#step-4-test-it-then-use-the-new-unit))
 - ChromeFi → stock with `sysupgrade -F -n`, by hand and then with `chromefi_to_stock.py`: works. Stock boots on Puya, rebuilds its settings, keeps the unit's own MACs.
 
-Still to do: flash the image onto a **different** Puya unit and confirm it boots. Until then it's proven only on the unit it came from.
+Also proven on a **second** Puya unit (MAC `8C:3D:16:0A:81:39`, its own ART `08ca430f…`), the same day: ChromeFi v1.0.33 → stock with `chromefi_to_stock.py`, stock web UI up in 155 s with that unit's own MAC. So the image is good for the fleet, not just for the unit it came from.
 
 ## Why the backup matters
 
@@ -193,7 +193,7 @@ With a full dump, the script also writes the unit's `…u-boot.bin` and `…ART-
 ### Step 4: Test it, then use the new unit
 
 1. **Stock → ChromeFi test** (passed 2026-12-04). Give the PC a 192.168.10.x address, then in the stock web UI (http://192.168.10.1, `admin`/`admin`) go to System → Upgrade, choose the ChromeFi `…-sysupgrade.bin` and click Update. Stock accepts the OpenWrt sysupgrade image as it is, and **always sends its own settings along** (there's no option to skip it). ChromeFi images built after 2026-12-04 discard those on first boot (`rootfs/lib/preinit/79_chromefi_vendor_config`; serial shows `chromefi: settings bundle is from COMFAST stock firmware; not restoring it`). Older images unpack them, including stock's Wi-Fi config with WPS options, so hostapd starts no Wi-Fi at all (no guest network, coinslot offline). On a unit installed with an older image, hold reset 5 s to clear it. Stock writes it, restarts by itself, and ChromeFi comes up at 10.0.0.1 in about 4 min, with the unit's own ART and MACs. That happened in 2 of 3 installs. In the third, the USB serial adapter dropped off the PC during the upgrade and the unit sat silent until a power cycle, after which ChromeFi did its first boot. The likely cause is that an unpowered adapter left on the board's RX pin feeds it noise, and U-Boot takes any byte in its 1 s window as "stop autoboot". So keep the adapter plugged in and steady, or take its wires off the board, whenever the unit reboots unattended. If 10.0.0.1 isn't up 5 min after Update, power-cycle; the image is fully written by then.
-2. **Back-to-stock test** (passed 2026-12-04 on the same unit, by SSH; see the next section). Still to do: on a **different** Puya unit, flash `CF-EW71-stock-PUYA.bin` (with `chromefi_to_stock.py` if it runs ChromeFi, or the U-Boot appendix if it's bricked) and confirm it boots to 192.168.10.1.
+2. **Back-to-stock test** (passed 2026-12-04 by SSH with `chromefi_to_stock.py`, on the unit the image came from and on a second Puya unit; see the next section). A bricked unit takes the same image through the U-Boot appendix.
 
 ---
 
@@ -204,7 +204,8 @@ With a full dump, the script also writes the unit's `…u-boot.bin` and `…ART-
 Needs: the PC wired to the router's LAN side and on 10.0.0.x, SSH on (the default), the root password, and about 7 MB of free RAM (the tool checks). To check the result automatically, the PC also needs a 192.168.10.x address, e.g. `New-NetIPAddress -InterfaceAlias "Ethernet 2" -IPAddress 192.168.10.50 -PrefixLength 24` (remove it afterwards).
 
 ```powershell
-# prompts for the root password (or set $env:CHROMEFI_ROOT_PASS for the session; never write it into a file)
+# prompts for the root password, 3 tries (or set $env:CHROMEFI_ROOT_PASS for the session; never write it into a file)
+# At the hidden prompt in Windows PowerShell, Ctrl+V doesn't paste (it types an invisible ^V): right-click, or type it.
 python chromefi_to_stock.py D:\Desktop\chrometech\comfast-backups\CF-EW71-stock-PUYA.bin --dry-run
 python chromefi_to_stock.py D:\Desktop\chrometech\comfast-backups\CF-EW71-stock-PUYA.bin
 ```
