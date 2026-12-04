@@ -24,7 +24,7 @@ The guest WiFi is open, so every customer shares the LAN with the router's servi
 
 ## Hardware recovery
 
-Newer CF-EW71 v2 batches use Puya flash (JEDEC `85 20 18`), which no published COMFAST stock kernel supports: flashing stock bricks them (kernel panic, no network). Recover over UART + U-Boot TFTP. U-Boot runs at ~121400 baud and only uses the WAN port. Runbook and tools: `openwrt/tools/recovery/README.md`, which also covers dumping the stock firmware from a new unit before ChromeFi goes on it.
+The whole fleet is CF-EW71 v2 with Puya flash (JEDEC `85 20 18`), which no published COMFAST stock kernel supports: flashing a downloaded COMFAST image bricks them (kernel panic, no network). The only good stock image is `CF-EW71-stock-PUYA.bin` (dumped from a factory-fresh unit on 2026-12-04, in `D:\Desktop\chrometech\comfast-backups\`, outside git). `openwrt/tools/recovery/chromefi_to_stock.py` puts a running ChromeFi unit back on it over SSH. Bricked units recover over UART + U-Boot TFTP; U-Boot runs at ~121400 baud and only uses the WAN port. Never write one unit's ART (MACs, radio calibration) to another. Runbook and tools: `openwrt/tools/recovery/README.md`.
 
 ## Conventions
 
