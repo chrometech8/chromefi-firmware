@@ -1,0 +1,41 @@
+# Sourced by preinit (like every file here); not executed.
+#
+# Installing ChromeFi through COMFAST's stock web UI (System -> Upgrade) always
+# carries the stock settings across: stock's sysupgrade saves its whole /etc
+# into a bundle (its upgrade page has no option to skip that), and
+# 80_mount_root unpacks /sysupgrade.tgz over ChromeFi on the first boot.
+# That brought stock's wireless config (WPS options that ChromeFi's wpad-basic
+# rejects, so hostapd started no Wi-Fi at all: no guest network, no
+# ESP32 link), its firewall, inittab, rc.local, sysctl.conf and more.
+#
+# This hook runs after the overlay is mounted and before that unpack
+# (boot_run_hook preinit_mount_root in 80_mount_root). If the bundle came from
+# stock, it's set aside, so ChromeFi boots as clean as a fresh flash.
+#
+# A bundle from stock has COMFAST-only files (etc/changeconfig,
+# etc/config/mbox, etc/config/cluster). A ChromeFi firmware update's own
+# bundle always has etc/config/pisowifi. That bundle is kept even when it
+# also holds stock leftovers (a unit installed from stock before this fix),
+# so license, rates and sales are never thrown away.
+
+chromefi_vendor_config_is_stock() {
+	local list
+	list="$(tar -tzf "$1" 2>/dev/null)" || return 1
+	printf '%s\n' "$list" | grep -qE '^(\./|/)?etc/config/pisowifi$' && return 1
+	printf '%s\n' "$list" | grep -qE '^(\./|/)?etc/(changeconfig|config/mbox|config/cluster)$'
+}
+
+# boot_run_hook calls this with the hook's name as $1, so the bundle path is
+# not an argument; CHROMEFI_VENDOR_CONFIG_FILE overrides it for testing only.
+chromefi_drop_vendor_config() {
+	local f="${CHROMEFI_VENDOR_CONFIG_FILE:-/sysupgrade.tgz}"
+	[ -f "$f" ] || return 0
+	chromefi_vendor_config_is_stock "$f" || return 0
+	echo "chromefi: settings bundle is from COMFAST stock firmware; not restoring it" > /dev/kmsg
+	# Kept in RAM until the next reboot, for diagnosis (it holds stock's shadow file: root only).
+	mv -f "$f" /tmp/chromefi-stock-settings.tgz 2>/dev/null || rm -f "$f"
+	chmod 600 /tmp/chromefi-stock-settings.tgz 2>/dev/null
+	return 0
+}
+
+boot_hook_add preinit_mount_root chromefi_drop_vendor_config
