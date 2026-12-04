@@ -19,9 +19,9 @@ openwrt/tools/recovery/chromefi_to_stock.py, plus the license guard:
   7. `sysupgrade -F -n`. sysupgrade writes only the firmware area, so
      U-Boot, ART (MACs, radio calibration) and nvram stay as they are.
   8. Wait for stock at 192.168.10.1 and check it answers with the same MAC.
-     If the PC's adapter to the router has a fixed address, the tool adds
-     192.168.10.50/24 to it for the run (one UAC prompt) and removes it
-     again at the end.
+     The tool gives the PC's adapter to the router 192.168.10.50/24 for the
+     check once the flash has started (one UAC prompt, asked beforehand),
+     and puts it back as it was (DHCP included) when the run ends.
 
 Only Manager accounts with the admin or technician role may use it.
 The root password is typed per run and never stored.
@@ -84,23 +84,44 @@ class RouterInfo:
     firmware_version: str
 
 
-def connect(host: str, password: str, user: str = "root") -> paramiko.SSHClient:
-    if any(ord(c) < 32 for c in password):
-        raise AuthFailed("The password contains an invisible control character. Type it again.")
+# Where a ChromeFi router's LAN can be: 10.0.0.1 normally, 172.31.0.1 when
+# its WAN side also uses 10.0.0.x (etc/pisowifi/lan-guard.sh), 172.31.88.1
+# on firmware from before the /16 LAN.
+DEFAULT_ROUTER_HOST = "10.0.0.1"
+RELOCATED_ROUTER_HOSTS = ("172.31.0.1", "172.31.88.1")
+
+
+def _connect_once(host: str, password: str, user: str) -> paramiko.SSHClient:
     cli = paramiko.SSHClient()
     # Host keys change on every reflash, and this is bench use on a cable.
     cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        # Every wait bounded, so a host that accepts the TCP connection but
-        # never speaks SSH can't hang the run.
-        cli.connect(host, username=user, password=password, timeout=10, banner_timeout=15,
-                    auth_timeout=20, channel_timeout=20, look_for_keys=False, allow_agent=False)
-    except paramiko.AuthenticationException:
-        raise AuthFailed(f"Wrong root password for {host}.") from None
-    except (OSError, paramiko.SSHException) as exc:
-        raise RtsError(f"Cannot reach {host} over SSH ({exc}). Is the PC wired to the router's LAN "
-                       "side and on 10.0.0.x?") from None
+    # Every wait bounded, so a host that accepts the TCP connection but
+    # never speaks SSH can't hang the run.
+    cli.connect(host, username=user, password=password, timeout=10, banner_timeout=15,
+                auth_timeout=20, channel_timeout=20, look_for_keys=False, allow_agent=False)
     return cli
+
+
+def connect(host: str, password: str, user: str = "root",
+            log: Callable[[str], None] = lambda _m: None) -> tuple[paramiko.SSHClient, str]:
+    """(client, the address that answered). For the default 10.0.0.1 it also
+    tries the addresses a relocated ChromeFi LAN uses."""
+    if any(ord(c) < 32 for c in password):
+        raise AuthFailed("The password contains an invisible control character. Type it again.")
+    hosts = [host] + (list(RELOCATED_ROUTER_HOSTS) if host == DEFAULT_ROUTER_HOST else [])
+    first_error = None
+    for candidate in hosts:
+        if candidate != host:
+            log(f"   No answer at {host}; trying {candidate} (where ChromeFi moves its LAN when its WAN "
+                "also uses 10.0.0.x)...")
+        try:
+            return _connect_once(candidate, password, user), candidate
+        except paramiko.AuthenticationException:
+            raise AuthFailed(f"Wrong root password for {candidate}.") from None
+        except (OSError, paramiko.SSHException) as exc:
+            first_error = first_error or exc
+    raise RtsError(f"Cannot reach {host} over SSH ({first_error}). Is the PC wired to the router's LAN side "
+                   "and in its network (10.0.0.x, or by DHCP from the router)?")
 
 
 def _run(cli: paramiko.SSHClient, cmd: str, timeout: int = 60) -> tuple[int, str, str]:
@@ -277,27 +298,49 @@ def start_flash(cli: paramiko.SSHClient) -> None:
 
 
 STOCK_PC_IP = "192.168.10.50"
-# The elevated helper takes the address away again when the run ends (the
-# Flasher creates the flag file), or after this long if the Flasher never
+# The elevated helper puts the PC back as it was when the run ends (the
+# Flasher creates the done flag), or after this long if the Flasher never
 # does (closed or crashed mid-run).
 STOCK_PC_IP_MAX_MINUTES = 15
+# Once the flash has started the address is kept, so the technician can open
+# stock's web page over the cable (stock has no DHCP on its LAN port). It goes
+# when the next run starts or the Flasher closes, or after this long.
+STOCK_PC_IP_KEEP_MINUTES = 60
 
-# Runs elevated (one UAC prompt): add the address, wait for the flag file,
-# remove the address. One script so the technician is asked only once.
+# Runs elevated (one UAC prompt per run). It waits for the Flasher's "go"
+# (sent once sysupgrade has started, so a DHCP change can't cut the SSH
+# session), then gives the adapter to the router 192.168.10.50/24 plus an
+# on-link route to 192.168.10.1 (so stock is reached on THIS adapter even if
+# another network, e.g. the office Wi-Fi, is also 192.168.10.x). On "done" it
+# removes both and turns DHCP back on if it was on. "keep" (sent after the
+# flash) pushes the deadline out to $KeepMinutes from then.
 _STOCK_IP_SCRIPT = r"""
-param([int]$Index, [string]$Ip, [string]$Flag, [string]$Log, [int]$Minutes)
-try {
-    New-NetIPAddress -InterfaceIndex $Index -IPAddress $Ip -PrefixLength 24 -ErrorAction Stop | Out-Null
-    Set-Content -Path $Log -Value "added" -Encoding ASCII
-} catch {
-    Set-Content -Path $Log -Value ("failed: " + $_.Exception.Message) -Encoding ASCII
-    exit 1
-}
+param([int]$Index, [string]$Ip, [string]$Go, [string]$Done, [string]$Keep, [string]$Log, [int]$Minutes,
+      [int]$KeepMinutes)
+function Note([string]$m) { Add-Content -Path $Log -Value $m -Encoding ASCII }
+Note "ready"
 $deadline = (Get-Date).AddMinutes($Minutes)
-while (-not (Test-Path $Flag) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+while (-not (Test-Path $Go) -and -not (Test-Path $Done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+if (-not (Test-Path $Go)) { Note "not needed"; Remove-Item -Path $Done -ErrorAction SilentlyContinue; exit 0 }
+$dhcp = (Get-NetIPInterface -InterfaceIndex $Index -AddressFamily IPv4).Dhcp
+try {
+    if ($dhcp -eq "Enabled") { Set-NetIPInterface -InterfaceIndex $Index -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop }
+    New-NetIPAddress -InterfaceIndex $Index -IPAddress $Ip -PrefixLength 24 -ErrorAction Stop | Out-Null
+    New-NetRoute -InterfaceIndex $Index -DestinationPrefix "192.168.10.1/32" -NextHop "0.0.0.0" -RouteMetric 1 -ErrorAction SilentlyContinue | Out-Null
+    Note "added"
+} catch {
+    Note ("failed: " + $_.Exception.Message)
+}
+$kept = $false
+while (-not (Test-Path $Done) -and (Get-Date) -lt $deadline) {
+    if (-not $kept -and (Test-Path $Keep)) { $kept = $true; $deadline = (Get-Date).AddMinutes($KeepMinutes); Note "kept" }
+    Start-Sleep -Seconds 2
+}
+Remove-NetRoute -InterfaceIndex $Index -DestinationPrefix "192.168.10.1/32" -Confirm:$false -ErrorAction SilentlyContinue
 Remove-NetIPAddress -InterfaceIndex $Index -IPAddress $Ip -Confirm:$false -ErrorAction SilentlyContinue
-Add-Content -Path $Log -Value "removed" -Encoding ASCII
-Remove-Item -Path $Flag -ErrorAction SilentlyContinue
+if ($dhcp -eq "Enabled") { Set-NetIPInterface -InterfaceIndex $Index -AddressFamily IPv4 -Dhcp Enabled -ErrorAction SilentlyContinue }
+Note "removed"
+Remove-Item -Path $Done, $Go, $Keep -ErrorAction SilentlyContinue
 """
 
 
@@ -312,72 +355,154 @@ def _powershell(command: str, timeout: int = 20) -> str:
         return ""
 
 
-class StockAddress:
-    """A temporary 192.168.10.50/24 on the PC's adapter to the router, so the
-    tool can reach stock at 192.168.10.1 after the flash. `release()` (call
-    it when the run ends, however it ends) has the elevated helper remove it."""
+@dataclass
+class PcLink:
+    """The PC side of the SSH connection to the router."""
 
-    def __init__(self, flag: Path | None):
-        self._flag = flag
-
-    def release(self) -> None:
-        if self._flag is not None:
-            try:
-                self._flag.write_text("done", encoding="ascii")
-            except OSError:
-                pass
-            self._flag = None
+    index: int | None  # Windows interface index of the adapter to the router
+    alias: str
+    dhcp: bool
+    adapter_has_stock_ip: bool  # this adapter already has a 192.168.10.x address
+    other_has_stock_subnet: bool  # another adapter (office Wi-Fi...) is on 192.168.10.x
 
 
-def add_stock_address(cli: paramiko.SSHClient, log: Callable[[str], None]) -> StockAddress:
-    """Best effort: on any problem it logs how to do it by hand and the run
-    goes on (it then just ends "unverified" instead of checking the MAC)."""
+def inspect_pc(cli: paramiko.SSHClient, api_base: str) -> PcLink:
+    """Which adapter reaches the router, and is anything about this PC going
+    to break the run? Raises RtsError when ChromeFi Manager would be reached
+    through the router itself (an unpaid portal client gets no internet, so
+    every Manager call would time out)."""
     if os.name != "nt":
-        return StockAddress(None)
+        return PcLink(None, "", False, False, False)
     local_ip = cli.get_transport().sock.getsockname()[0]
+    manager_host = api_base.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+    try:
+        manager_ip = socket.gethostbyname(manager_host)
+    except OSError:
+        manager_ip = ""
     info = _powershell(
         f"$a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress '{local_ip}' -ErrorAction SilentlyContinue | "
         "Select-Object -First 1; if (-not $a) { exit }; "
         "$i = Get-NetIPInterface -InterfaceIndex $a.InterfaceIndex -AddressFamily IPv4; "
-        "$has = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.10.*' }).Count; "
-        "'{0}|{1}|{2}|{3}' -f $a.InterfaceIndex, $a.InterfaceAlias, $i.Dhcp, $has"
+        "$s = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.10.*' }); "
+        "$mine = @($s | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex }).Count; "
+        "$other = @($s | Where-Object { $_.InterfaceIndex -ne $a.InterfaceIndex }).Count; "
+        + (f"$r = (Find-NetRoute -RemoteIPAddress '{manager_ip}' -ErrorAction SilentlyContinue | "
+           "Select-Object -First 1).InterfaceIndex; " if manager_ip else "$r = ''; ")
+        + "'{0}|{1}|{2}|{3}|{4}|{5}' -f $a.InterfaceIndex, $a.InterfaceAlias, $i.Dhcp, $mine, $other, $r"
     )
     parts = info.split("|")
-    if len(parts) != 4 or not parts[0].isdigit():
-        log(f"   Could not find the network adapter with {local_ip}; to check stock automatically, give it "
-            f"{STOCK_PC_IP}/24 by hand.")
-        return StockAddress(None)
-    index, alias, dhcp, has = parts
-    if has != "0":
-        log("   This PC already has a 192.168.10.x address; it can reach stock as it is.")
-        return StockAddress(None)
-    if dhcp.lower() == "enabled":
-        log(f"   {alias} gets its address by DHCP; stock's DHCP will give it a 192.168.10.x address "
-            "after the reboot.")
-        return StockAddress(None)
+    if len(parts) != 6 or not parts[0].isdigit():
+        return PcLink(None, "", False, False, False)
+    index, alias, dhcp, mine, other, manager_if = parts
+    if manager_if == index:
+        raise RtsError(
+            f"This PC reaches ChromeFi Manager through {alias}, the cable to the ChromeFi router, where it is an "
+            "unpaid portal client with no internet. Connect the PC to the internet another way (Wi-Fi, another "
+            f"network), and give {alias} a fixed address in the router's LAN without a gateway (e.g. 10.0.0.50, "
+            "mask 255.255.0.0, gateway empty), then retry. Nothing was changed.")
+    return PcLink(int(index), alias, dhcp.lower() == "enabled", mine != "0", other != "0")
 
+
+class StockAddress:
+    """The elevated helper that gives the PC a 192.168.10.50 on the adapter to
+    the router for the stock check. go() once the flash has started; then
+    keep() (so stock's web page stays reachable over the cable) or release()
+    when the run ends. A kept address is released when the next run starts or
+    the Flasher closes."""
+
+    def __init__(self, work: Path | None = None):
+        self._work = work
+
+    @property
+    def active(self) -> bool:
+        return self._work is not None
+
+    def go(self, log: Callable[[str], None]) -> bool:
+        if self._work is None:
+            return False
+        try:
+            (self._work / "go.flag").write_text("go", encoding="ascii")
+        except OSError:
+            return False
+        result = self._work / "result.txt"
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            text = result.read_text(encoding="ascii", errors="replace") if result.exists() else ""
+            if "added" in text:
+                log(f"   Added {STOCK_PC_IP}/24 to this PC's adapter to the router.")
+                return True
+            if "failed" in text:
+                log(f"   Could not add {STOCK_PC_IP}/24: {text.split('failed:', 1)[-1].strip()[:200]}")
+                return False
+            time.sleep(0.5)
+        log(f"   Could not add {STOCK_PC_IP}/24 (no answer from the helper).")
+        return False
+
+    def keep(self, log: Callable[[str], None]) -> bool:
+        """Leaves the address on after the run, up to STOCK_PC_IP_KEEP_MINUTES."""
+        if self._work is None:
+            return False
+        try:
+            (self._work / "keep.flag").write_text("keep", encoding="ascii")
+        except OSError:
+            return False
+        log(f"   {STOCK_PC_IP} stays on this PC so http://{STOCK_IP} opens over the cable. It is removed when "
+            f"the next run starts or the Flasher closes (at the latest in {STOCK_PC_IP_KEEP_MINUTES} min).")
+        return True
+
+    def release(self, wait: float = 0) -> None:
+        """Tells the helper to put the PC back. With wait, blocks up to that
+        many seconds until it has (so the next run sees the adapter as it is)."""
+        if self._work is None:
+            return
+        work, self._work = self._work, None
+        try:
+            (work / "done.flag").write_text("done", encoding="ascii")
+        except OSError:
+            return
+        result = work / "result.txt"
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            text = result.read_text(encoding="ascii", errors="replace") if result.exists() else ""
+            if "removed" in text or "not needed" in text:
+                return
+            time.sleep(0.5)
+
+
+def prepare_stock_address(pc: PcLink, log: Callable[[str], None]) -> StockAddress:
+    """Best effort, asked for before the flash (one UAC prompt, while the
+    technician is at the PC) and applied only after it has started. On any
+    problem the run goes on and just ends "unverified"."""
+    if pc.index is None:
+        log("   Could not tell which network adapter reaches the router; the stock check may not work.")
+        return StockAddress()
+    if pc.adapter_has_stock_ip:
+        log(f"   {pc.alias} already has a 192.168.10.x address; it can reach stock as it is.")
+        return StockAddress()
     work = Path(tempfile.mkdtemp(prefix="chromefi-rts-ip-"))
-    script, flag, result = work / "stock-ip.ps1", work / "done.flag", work / "result.txt"
+    script = work / "stock-ip.ps1"
     script.write_text(_STOCK_IP_SCRIPT, encoding="utf-8")
-    args = (f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}" -Index {index} '
-            f'-Ip {STOCK_PC_IP} -Flag "{flag}" -Log "{result}" -Minutes {STOCK_PC_IP_MAX_MINUTES}')
-    log(f"   Adding {STOCK_PC_IP}/24 to {alias} for this run (Windows asks for permission)...")
+    args = (f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}" -Index {pc.index} '
+            f'-Ip {STOCK_PC_IP} -Go "{work / "go.flag"}" -Done "{work / "done.flag"}" -Keep "{work / "keep.flag"}" '
+            f'-Log "{work / "result.txt"}" -Minutes {STOCK_PC_IP_MAX_MINUTES} '
+            f'-KeepMinutes {STOCK_PC_IP_KEEP_MINUTES}')
+    note = " (DHCP is turned off on it for the check and back on afterwards)" if pc.dhcp else ""
+    log(f"   To check stock afterwards, {STOCK_PC_IP}/24 goes on {pc.alias} once the flash starts{note}. "
+        "Windows asks for permission...")
     import ctypes  # Windows only; ShellExecute "runas" is what shows the UAC prompt
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", args, None, 0)
     if rc <= 32:
-        log(f"   Not added (permission refused or unavailable). To check stock automatically, give {alias} "
-            f"{STOCK_PC_IP}/24 by hand.")
-        return StockAddress(None)
+        log("   Permission refused or unavailable: the flash still runs, but the stock check will be skipped "
+            "unless this PC can reach 192.168.10.1.")
+        return StockAddress()
+    result = work / "result.txt"
     deadline = time.time() + 60
     while time.time() < deadline and not result.exists():
         time.sleep(0.5)
-    outcome = result.read_text(encoding="ascii", errors="replace").strip() if result.exists() else ""
-    if outcome.startswith("added"):
-        log(f"   Added {STOCK_PC_IP}/24 to {alias}; it is removed again when this run ends.")
-        return StockAddress(flag)
-    log(f"   Could not add {STOCK_PC_IP}/24 to {alias} ({outcome or 'no answer'}). To check stock "
-        "automatically, add it by hand.")
-    return StockAddress(None)
+    if not result.exists():
+        log("   The helper did not start; the stock check may not work.")
+        return StockAddress()
+    return StockAddress(work)
 
 
 def _http_up(ip: str) -> bool:
@@ -389,21 +514,31 @@ def _http_up(ip: str) -> bool:
         return False
 
 
-def _arp_mac(ip: str) -> str | None:
-    cmd = ["arp", "-a", ip] if os.name == "nt" else ["ip", "neigh", "show", ip]
-    # No console window flashing up from the packaged (windowed) app.
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        o = subprocess.run(cmd, capture_output=True, text=True, timeout=10, creationflags=flags).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", o)
+def _neighbor_mac(ip: str, index: int | None) -> str | None:
+    """The MAC that answered for `ip`, on the adapter to the router when known
+    (arp -a would also list a same-address box on another network)."""
+    if os.name == "nt" and index is not None:
+        o = _powershell(f"(Get-NetNeighbor -InterfaceIndex {index} -IPAddress '{ip}' "
+                        "-ErrorAction SilentlyContinue).LinkLayerAddress")
+    else:
+        cmd = ["arp", "-a", ip] if os.name == "nt" else ["ip", "neigh", "show", ip]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            o = subprocess.run(cmd, capture_output=True, text=True, timeout=10, creationflags=flags).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    m = re.search(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", o or "")
     return m.group(0).replace("-", ":").lower() if m else None
 
 
-def wait_for_stock(mac: str, log: Callable[[str], None], progress_fn: Callable[[float], None],
-                   wait: int = WAIT_SECONDS) -> str:
-    """'ok', 'unverified' (no answer in time) or 'mac-mismatch'."""
+def wait_for_stock(mac: str, pc: PcLink, can_reach: bool, log: Callable[[str], None],
+                   progress_fn: Callable[[float], None], wait: int = WAIT_SECONDS) -> str:
+    """'ok', 'unverified' (not checked, or no answer in time) or 'mac-mismatch'."""
+    if not can_reach and pc.other_has_stock_subnet:
+        # 192.168.10.1 would be some other network's router, not this unit.
+        log(f"   Not checking: another network on this PC also uses 192.168.10.x, and {pc.alias} has no "
+            "192.168.10.x address. Check the unit at http://192.168.10.1 from a PC wired only to it.")
+        return "unverified"
     t0 = time.time()
     # The write takes ~25 s, then a reboot; nothing answers meanwhile.
     while time.time() - t0 < 60:
@@ -413,7 +548,7 @@ def wait_for_stock(mac: str, log: Callable[[str], None], progress_fn: Callable[[
         progress_fn((time.time() - t0) / wait)
         if _http_up(STOCK_IP):
             log(f"   Stock web UI answers after {time.time() - t0:.0f} s.")
-            seen = _arp_mac(STOCK_IP)
+            seen = _neighbor_mac(STOCK_IP, pc.index)
             if seen == mac:
                 log(f"   MAC {seen}: the same as before (the unit's own ART).")
                 return "ok"

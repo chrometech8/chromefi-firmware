@@ -317,6 +317,9 @@ class App(ctk.CTk):
         self.signed_in_email = None
         self.signed_in_role = ""
         self.rts_busy = False
+        # The 192.168.10.50 left on the PC after an rts flash (so stock's web
+        # page opens over the cable), until the next run or the app closes.
+        self.kept_stock_address = None
 
         self._build_header()
         self._build_body()
@@ -329,6 +332,13 @@ class App(ctk.CTk):
 
         self.after(120, self._drain_log_queue)
         self._scan_ports()
+        self.protocol("WM_DELETE_WINDOW", self._on_app_close)
+
+    def _on_app_close(self):
+        if self.kept_stock_address is not None:
+            self.kept_stock_address.release()
+            self.kept_stock_address = None
+        self.destroy()
 
     # ---------- layout ----------
 
@@ -1025,11 +1035,16 @@ class App(ctk.CTk):
         result = "failed"
         cli = None
         stock_address = None
+        keep_address = False
         try:
+            if self.kept_stock_address is not None:
+                kept, self.kept_stock_address = self.kept_stock_address, None
+                kept.release(wait=20)
             say(f"=== Chromefi-rts tool{' (test only)' if dry_run else ''}: {host} ===")
             stage(0.02, "Connecting over SSH...")
-            cli = rts.connect(host, password)
+            cli, host = rts.connect(host, password, log=say)
             say(f"Connected as root@{host}.")
+            pc = rts.inspect_pc(cli, remote_firmware.DEFAULT_API_BASE)
 
             stage(0.05, "Checking the router...")
             info = rts.inspect_router(cli)
@@ -1061,9 +1076,10 @@ class App(ctk.CTk):
                 return
 
             if not dry_run:
-                # Now, while the technician is at the PC for the UAC prompt.
+                # Asked now, while the technician is at the PC for the UAC
+                # prompt; applied only once the flash has started.
                 stage(0.15, "Preparing this PC to reach stock at 192.168.10.1...")
-                stock_address = rts.add_stock_address(cli, say)
+                stock_address = rts.prepare_stock_address(pc, say)
 
             stage(0.15, "Uploading the stock image...")
             say(f"Uploading to {rts.REMOTE_PATH}...")
@@ -1098,15 +1114,18 @@ class App(ctk.CTk):
                     f"Could not start the flash ({exc}). The license was already freed, but this router may "
                     "still run ChromeFi: check it, and re-activate its license on its admin page if it does.") from None
             cli = None
+            added = stock_address.go(say)
+            can_reach = pc.adapter_has_stock_ip or added
             say(f"Waiting up to {rts.WAIT_SECONDS} s for stock at {rts.STOCK_IP}...")
             result = rts.wait_for_stock(
-                info.mac, say, lambda f: self.log_queue.put(_RtsProgress(0.40 + 0.60 * f)))
+                info.mac, pc, can_reach, say, lambda f: self.log_queue.put(_RtsProgress(0.40 + 0.60 * f)))
             if result == "ok":
                 say("=== Done: the router is on COMFAST stock (http://192.168.10.1, admin/admin). ===")
                 say("Stock formats its settings area on first boot; leave it powered for another minute.")
                 stage(1.0, "Done: back on COMFAST stock.")
             else:
                 stage(1.0, "Flashed, but not confirmed. See the log.")
+            keep_address = added and stock_address.keep(say)
         except rts.RtsError as exc:
             say(f"STOP: {exc}")
             stage(0.0, "Stopped. See the log.")
@@ -1116,7 +1135,9 @@ class App(ctk.CTk):
         finally:
             if cli is not None:
                 cli.close()
-            if stock_address is not None:
+            if keep_address:
+                self.kept_stock_address = stock_address
+            elif stock_address is not None:
                 stock_address.release()
             self._save_rts_log(unit, result, lines)
             self.log_queue.put(_RtsDone(result))
