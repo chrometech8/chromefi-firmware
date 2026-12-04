@@ -199,6 +199,10 @@ With a full dump, the script also writes the unit's `…u-boot.bin` and `…ART-
 
 ## Return a ChromeFi unit to stock
 
+For technicians this is the **Chromefi-rts tool** tab in the ChromeFi Flasher. It does the same steps. Only admin and technician Manager accounts can use it; an admin sets the Technician role on the Members page. It gets the stock image from ChromeFi Manager only for a router whose license is activated on it and active. Right before it writes stock, it frees that license in Manager so the key can go on another machine. To use it: sign in, enter the router IP and root password, start. The admin uploads `CF-EW71-stock-PUYA.bin` once in Manager under Images > Comfast EW-71 Stock. Technicians see it under Downloads; members never do. Every image issued and every license freed is logged and emailed to the alert recipients.
+
+`chromefi_to_stock.py` below is the same tool as a script, using a local copy of the image. It has no license check, so it's for staff only.
+
 `chromefi_to_stock.py` writes `CF-EW71-stock-PUYA.bin` over a running ChromeFi unit, over SSH. No serial cable is needed. It **wipes ChromeFi**: license, settings, rates, vouchers and sales. It's for staff on the bench, not for owners.
 
 Needs: the PC wired to the router's LAN side and on 10.0.0.x, SSH on (the default), the root password, and about 7 MB of free RAM (the tool checks). To check the result automatically, the PC also needs a 192.168.10.x address, e.g. `New-NetIPAddress -InterfaceAlias "Ethernet 2" -IPAddress 192.168.10.50 -PrefixLength 24` (remove it afterwards).

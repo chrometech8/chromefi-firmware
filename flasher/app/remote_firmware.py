@@ -61,6 +61,18 @@ def login(session: requests.Session, email: str, password: str, api_base: str = 
         raise LoginError(f"Login failed (HTTP {resp.status_code}){f': {detail}' if detail else ''}.")
 
 
+def session_role(session: requests.Session, api_base: str = DEFAULT_API_BASE) -> str:
+    """The signed-in account's role ("admin", "technician" or "member"), or
+    "" if it can't be read. The Chromefi-rts tool needs admin or technician;
+    Manager enforces that too, this only lets the app say so up front."""
+    try:
+        resp = session.get(f"{api_base}/auth/session/", timeout=15)
+        user = resp.json().get("user") or {}
+    except (requests.RequestException, ValueError, AttributeError):
+        return ""
+    return user.get("role", "") if isinstance(user, dict) else ""
+
+
 def fetch_and_cache_esp32_firmware(
     session: requests.Session, cache_dir: Path, api_base: str = DEFAULT_API_BASE
 ) -> int:

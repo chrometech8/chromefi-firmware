@@ -20,6 +20,9 @@ flasher/.venv/
 flasher/dist/
 flasher/dist-tmp/
 flasher/build/
+# Written next to the app on a dev run: settings and return-to-stock logs.
+flasher/last_config.json
+flasher/logs/
 
 # OS/editor cruft
 .DS_Store

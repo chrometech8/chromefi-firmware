@@ -1,3 +1,4 @@
+import datetime
 import json
 import queue
 import sys
@@ -11,6 +12,7 @@ import requests
 import flashing
 import provisioning
 import remote_firmware
+import rts
 import self_update
 import theme
 
@@ -44,6 +46,10 @@ APP_VERSION = read_app_version()
 
 FIRMWARE_DIR = app_dir() / "firmware"
 LAST_CONFIG_PATH = app_dir() / "last_config.json"
+RTS_LOG_DIR = app_dir() / "logs" / "rts"
+
+TAB_ESP32 = "ESP32 Flash"
+TAB_RTS = "Chromefi-rts tool"
 
 
 class _FlashDone:
@@ -93,13 +99,41 @@ class _UpdateStaged:
         self.error = error
 
 
+class _SignedIn:
+    def __init__(self, email: str | None, error: str | None = None, role: str = ""):
+        self.email = email
+        self.error = error
+        self.role = role
+
+
+class _RtsProgress:
+    def __init__(self, fraction: float, stage: str | None = None):
+        self.fraction = fraction
+        self.stage = stage
+
+
+class _RtsConfirm:
+    """Worker -> UI: ask the technician to type the MAC. The worker blocks on
+    `event` until the UI sets `confirmed` and the event."""
+
+    def __init__(self, info: "rts.RouterInfo"):
+        self.info = info
+        self.confirmed = False
+        self.event = threading.Event()
+
+
+class _RtsDone:
+    def __init__(self, result: str):
+        self.result = result
+
+
 class _LoginDialog(ctk.CTkToplevel):
     """Blocking modal: caller does `self.wait_window(dialog)` then reads
     `dialog.result` (None if cancelled, else an (email, password) tuple).
     A ChromeFi Manager account, not stored anywhere -- just used to
     authenticate this one session's firmware-list request."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, heading="Sign in to check for updates"):
         super().__init__(parent)
         self.title("Sign in to ChromeFi Manager")
         self.geometry("360x220")
@@ -110,7 +144,7 @@ class _LoginDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
 
-        ctk.CTkLabel(self, text="Sign in to check for updates", font=ctk.CTkFont(theme.FONT_FAMILY, 13, "bold"),
+        ctk.CTkLabel(self, text=heading, font=ctk.CTkFont(theme.FONT_FAMILY, 13, "bold"),
                      text_color=theme.TEXT).pack(anchor="w", padx=20, pady=(20, 12))
 
         self.email_var = ctk.StringVar()
@@ -146,6 +180,65 @@ class _LoginDialog(ctk.CTkToplevel):
     def _on_cancel(self):
         self.result = None
         self.destroy()
+
+
+class _ConfirmMacDialog(ctk.CTkToplevel):
+    """Blocking modal for the return-to-stock tool: the technician types the
+    router's MAC to confirm wiping it. `result` is True only on a match."""
+
+    def __init__(self, parent, info: "rts.RouterInfo", dry_run: bool):
+        super().__init__(parent)
+        self.title("Confirm return to stock")
+        self.geometry("440x320")
+        self.resizable(False, False)
+        self.configure(fg_color=theme.BG)
+        self.result = False
+        self._mac = info.mac
+        self.transient(parent)
+        self.grab_set()
+
+        heading = "Test run: nothing will be written" if dry_run else "This erases ChromeFi from this router"
+        ctk.CTkLabel(self, text=heading, font=ctk.CTkFont(theme.FONT_FAMILY, 14, "bold"),
+                     text_color=theme.TEXT if dry_run else theme.DANGER).pack(anchor="w", padx=20, pady=(18, 6))
+        detail = (f"Router {info.mac}\nChromeFi {info.firmware_version or '?'}   license active\n\n")
+        detail += ("The image is uploaded and tested, then removed. The license stays on this router."
+                   if dry_run else
+                   "Settings, rates, vouchers and sales data are lost. The license is freed in ChromeFi "
+                   "Manager so it can be activated on another machine. The router comes back as COMFAST "
+                   "stock at http://192.168.10.1 (admin/admin).")
+        ctk.CTkLabel(self, text=detail, text_color=theme.TEXT_MUTED, justify="left", wraplength=400,
+                     font=ctk.CTkFont(theme.FONT_FAMILY, 12)).pack(anchor="w", padx=20)
+
+        ctk.CTkLabel(self, text=f"Type the router's MAC ({info.mac}) to continue",
+                     text_color=theme.TEXT_MUTED).pack(anchor="w", padx=20, pady=(12, 2))
+        self.mac_var = ctk.StringVar()
+        entry = ctk.CTkEntry(self, textvariable=self.mac_var, fg_color=theme.PANEL,
+                             border_color=theme.PANEL_BORDER, font=ctk.CTkFont(theme.MONO_FAMILY, 13))
+        entry.pack(fill="x", padx=20, pady=(0, 14))
+
+        buttons = ctk.CTkFrame(self, fg_color="transparent")
+        buttons.pack(fill="x", padx=20)
+        ctk.CTkButton(buttons, text="Cancel", fg_color=theme.PANEL, text_color=theme.TEXT_MUTED,
+                      hover_color=theme.PANEL_BORDER, command=self.destroy).pack(side="right")
+        self.ok_button = ctk.CTkButton(buttons, text="Test" if dry_run else "Return to stock",
+                                       fg_color=theme.ACCENT if dry_run else theme.DANGER,
+                                       hover_color=theme.ACCENT_HOVER if dry_run else "#dc2626", state="disabled",
+                                       command=self._on_ok)
+        self.ok_button.pack(side="right", padx=(0, 8))
+        self.mac_var.trace_add("write", self._on_typed)
+        self.bind("<Return>", lambda _event: self._on_ok())
+        entry.focus_set()
+
+    def _matches(self) -> bool:
+        return self.mac_var.get().strip().lower().replace("-", ":") == self._mac
+
+    def _on_typed(self, *_args):
+        self.ok_button.configure(state="normal" if self._matches() else "disabled")
+
+    def _on_ok(self):
+        if self._matches():
+            self.result = True
+            self.destroy()
 
 
 def make_card(parent, title, help_text=None):
@@ -219,6 +312,11 @@ class App(ctk.CTk):
         # {"version", "url", "notes"} (see self_update.find_newer_flasher).
         self.flasher_update = None
         self.updating_flasher = False
+        # The Manager account this session signed in as (either tab), or
+        # None, and its role (the rts tool needs admin or technician).
+        self.signed_in_email = None
+        self.signed_in_role = ""
+        self.rts_busy = False
 
         self._build_header()
         self._build_body()
@@ -270,15 +368,32 @@ class App(ctk.CTk):
         )
 
     def _build_body(self):
+        tabs = ctk.CTkFrame(self, fg_color="transparent")
+        tabs.pack(fill="x", padx=20, pady=(14, 0))
+        self.tab_var = ctk.StringVar(value=TAB_ESP32)
+        ctk.CTkSegmentedButton(
+            tabs, values=[TAB_ESP32, TAB_RTS], variable=self.tab_var, command=self._on_tab_changed,
+            font=ctk.CTkFont(theme.FONT_FAMILY, 13, "bold"), fg_color=theme.PANEL,
+            selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER,
+            unselected_color=theme.PANEL, unselected_hover_color=theme.PANEL_BORDER,
+            text_color=theme.TEXT, height=34,
+        ).pack(side="left")
+
         body = ctk.CTkFrame(self, fg_color=theme.BG)
-        body.pack(fill="both", expand=True, padx=20, pady=16)
+        body.pack(fill="both", expand=True, padx=20, pady=(12, 16))
         body.grid_columnconfigure(0, minsize=360)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
-        left = ctk.CTkScrollableFrame(body, fg_color=theme.BG, width=350)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
-        self._build_left_panel(left)
+        # One left panel per tab in the same grid cell; the log is shared.
+        self.esp32_panel = ctk.CTkScrollableFrame(body, fg_color=theme.BG, width=350)
+        self.esp32_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        self._build_left_panel(self.esp32_panel)
+
+        self.rts_panel = ctk.CTkScrollableFrame(body, fg_color=theme.BG, width=350)
+        self.rts_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        self._build_rts_panel(self.rts_panel)
+        self.rts_panel.grid_remove()
 
         right = ctk.CTkFrame(body, fg_color=theme.PANEL, border_width=1,
                               border_color=theme.PANEL_BORDER, corner_radius=10)
@@ -432,6 +547,70 @@ class App(ctk.CTk):
                                             command=self._on_cancel_clicked)
         self.cancel_button.pack(side="left")
 
+    def _build_rts_panel(self, parent):
+        ctk.CTkLabel(parent, text="Chromefi-rts tool", font=ctk.CTkFont(theme.FONT_FAMILY, 20, "bold"),
+                     text_color=theme.TEXT).pack(anchor="w", pady=(0, 2))
+        ctk.CTkLabel(parent, text="Return a ChromeFi router to COMFAST stock", wraplength=330, justify="left",
+                     font=ctk.CTkFont(theme.FONT_FAMILY, 12), text_color=theme.TEXT_MUTED).pack(
+            anchor="w", pady=(0, 14))
+
+        body = make_card(parent, "ChromeFi Manager",
+                         help_text="The stock image comes from ChromeFi Manager, and only for a router "
+                                   "whose license is activated on it and active.")
+        self.rts_signin_label = ctk.CTkLabel(body, text="Not signed in", text_color=theme.TEXT_MUTED,
+                                             font=ctk.CTkFont(theme.FONT_FAMILY, 12), anchor="w")
+        self.rts_signin_label.pack(fill="x")
+        self.rts_signin_button = ctk.CTkButton(
+            body, text="Sign in", fg_color=theme.ACCENT_SOFT, text_color=theme.ACCENT,
+            hover_color=theme.PANEL_BORDER, command=self._on_rts_sign_in_clicked,
+        )
+        self.rts_signin_button.pack(fill="x", pady=(8, 0))
+
+        body = make_card(parent, "Router",
+                         help_text="Wire the PC to the router's LAN side. The root password is used for "
+                                   "this run only and never saved.")
+        self.rts_host_var = ctk.StringVar(value="10.0.0.1")
+        self.rts_password_var = ctk.StringVar()
+        self._labeled_entry(body, "Router IP", self.rts_host_var)
+        self._labeled_entry(body, "Root password", self.rts_password_var, show="*")
+        self.rts_dry_run_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(body, text="Test only (check and upload, write nothing)", variable=self.rts_dry_run_var,
+                        fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER, text_color=theme.TEXT_MUTED,
+                        font=ctk.CTkFont(theme.FONT_FAMILY, 12)).pack(anchor="w", pady=(10, 0))
+
+        body = make_card(parent, "This Router")
+        self.rts_info_var = ctk.StringVar(value="(checked when you start)")
+        ctk.CTkLabel(body, textvariable=self.rts_info_var, text_color=theme.TEXT, justify="left", anchor="w",
+                     wraplength=320, font=ctk.CTkFont(theme.MONO_FAMILY, 12)).pack(fill="x")
+
+        warn = ctk.CTkFrame(parent, fg_color=theme.WARN_BG, border_width=1,
+                            border_color=theme.WARN_BORDER, corner_radius=8)
+        warn.pack(fill="x", pady=(0, 14))
+        ctk.CTkLabel(warn, text="\u26a0  This wipes ChromeFi: license, settings, rates, vouchers and sales. "
+                                "Do not power off the router while it flashes.",
+                     text_color=theme.WARN_TEXT, font=ctk.CTkFont(theme.FONT_FAMILY, 12),
+                     wraplength=300, justify="left").pack(padx=12, pady=10, anchor="w")
+
+        progress_row = ctk.CTkFrame(parent, fg_color="transparent")
+        progress_row.pack(fill="x", pady=(0, 4))
+        self.rts_progress_bar = ctk.CTkProgressBar(progress_row, fg_color=theme.PANEL_BORDER,
+                                                   progress_color=theme.ACCENT)
+        self.rts_progress_bar.set(0)
+        self.rts_progress_bar.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.rts_progress_label = ctk.CTkLabel(progress_row, text="", width=44,
+                                               font=ctk.CTkFont(theme.FONT_FAMILY, 12, "bold"),
+                                               text_color=theme.TEXT_MUTED)
+        self.rts_progress_label.pack(side="left")
+        self.rts_stage_label = ctk.CTkLabel(parent, text="", anchor="w", text_color=theme.TEXT_MUTED,
+                                            font=ctk.CTkFont(theme.FONT_FAMILY, 12))
+        self.rts_stage_label.pack(fill="x", pady=(0, 8))
+
+        self.rts_button = ctk.CTkButton(parent, text="Return to stock", height=42,
+                                        font=ctk.CTkFont(theme.FONT_FAMILY, 14, "bold"),
+                                        fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+                                        command=self._on_rts_clicked)
+        self.rts_button.pack(fill="x")
+
     def _labeled_entry(self, parent, label, var, show=None):
         ctk.CTkLabel(parent, text=label, font=ctk.CTkFont(theme.FONT_FAMILY, 11),
                      text_color=theme.TEXT_MUTED).pack(anchor="w", pady=(8, 2))
@@ -494,6 +673,14 @@ class App(ctk.CTk):
                     self.update_app_button.configure(text=f"Downloading... {round(item.fraction * 100)}%")
                 elif isinstance(item, _UpdateStaged):
                     self._on_update_staged(item.staged_dir, item.error)
+                elif isinstance(item, _SignedIn):
+                    self._on_signed_in(item.email, item.error, item.role)
+                elif isinstance(item, _RtsProgress):
+                    self._set_rts_progress(item.fraction, item.stage)
+                elif isinstance(item, _RtsConfirm):
+                    self._on_rts_confirm(item)
+                elif isinstance(item, _RtsDone):
+                    self._on_rts_finished(item.result)
                 else:
                     self.log_box.configure(state="normal")
                     self.log_box.insert("end", str(item) + "\n")
@@ -543,6 +730,7 @@ class App(ctk.CTk):
     def _check_updates_worker(self, email, password):
         try:
             remote_firmware.login(self.api_session, email, password)
+            self.log_queue.put(_SignedIn(email, role=remote_firmware.session_role(self.api_session)))
             fetched = remote_firmware.fetch_and_cache_esp32_firmware(self.api_session, FIRMWARE_DIR)
             self.log_queue.put(_FirmwareRefreshed(fetched, None))
         except remote_firmware.LoginError as exc:
@@ -658,6 +846,9 @@ class App(ctk.CTk):
     def _on_flash_clicked(self):
         if self.is_busy:
             return
+        if self.rts_busy:
+            self.log("ERROR: wait for the return-to-stock run to finish.")
+            return
 
         manifest = self.manifests.get(self.firmware_var.get())
         if manifest is None:
@@ -728,6 +919,218 @@ class App(ctk.CTk):
     def _on_flash_finished(self, ok):
         self._set_busy(False)
         self.log("=== Done: SUCCESS ===" if ok else "=== Done: FAILED ===")
+
+    # ---------- Chromefi-rts tool ----------
+
+    def _on_tab_changed(self, value):
+        if value == TAB_RTS:
+            self.esp32_panel.grid_remove()
+            self.rts_panel.grid()
+        else:
+            self.rts_panel.grid_remove()
+            self.esp32_panel.grid()
+
+    def _on_rts_sign_in_clicked(self):
+        if self.rts_busy:
+            return
+        dialog = _LoginDialog(self, heading="Sign in to use the Chromefi-rts tool")
+        self.wait_window(dialog)
+        if dialog.result is None:
+            return
+        email, password = dialog.result
+        self.rts_signin_button.configure(state="disabled", text="Signing in...")
+        self.log(f"Signing in as {email}...")
+        threading.Thread(target=self._rts_sign_in_worker, args=(email, password), daemon=True).start()
+
+    def _rts_sign_in_worker(self, email, password):
+        try:
+            remote_firmware.login(self.api_session, email, password)
+            self.log_queue.put(_SignedIn(email, role=remote_firmware.session_role(self.api_session)))
+        except remote_firmware.LoginError as exc:
+            self.log_queue.put(_SignedIn(None, str(exc)))
+
+    def _on_signed_in(self, email, error, role=""):
+        if not self.rts_busy:
+            self.rts_signin_button.configure(state="normal",
+                                             text="Sign in again" if (email or self.signed_in_email) else "Sign in")
+        if error:
+            self.log(f"ERROR: {error}")
+            return
+        self.signed_in_email = email
+        self.signed_in_role = role
+        if role in rts.STOCK_ROLES:
+            self.rts_signin_label.configure(text=f"Signed in as {email} ({role})", text_color=theme.SUCCESS)
+        else:
+            self.rts_signin_label.configure(
+                text=f"Signed in as {email} ({role or 'role unknown'}): the rts tool needs an admin or "
+                     "technician account", text_color=theme.WARN_TEXT)
+        self.log(f"Signed in to ChromeFi Manager as {email}{f' ({role})' if role else ''}.")
+
+    def _set_rts_progress(self, fraction, stage=None):
+        fraction = max(0.0, min(1.0, fraction))
+        self.rts_progress_bar.set(fraction)
+        self.rts_progress_label.configure(text=f"{round(fraction * 100)}%")
+        if stage is not None:
+            self.rts_stage_label.configure(text=stage)
+
+    def _on_rts_clicked(self):
+        if self.rts_busy:
+            return
+        if self.is_busy or self.updating_flasher:
+            self.log("ERROR: wait for the ESP32 flash (or the Flasher update) to finish.")
+            return
+        if not self.signed_in_email:
+            self.log("ERROR: sign in to ChromeFi Manager first (Chromefi-rts tool > Sign in).")
+            return
+        if self.signed_in_role not in rts.STOCK_ROLES:
+            self.log(f"ERROR: {self.signed_in_email} is not an admin or technician account. Only those can "
+                     "use the Chromefi-rts tool; sign in with one.")
+            return
+        host = self.rts_host_var.get().strip()
+        password = self.rts_password_var.get()
+        if not host or not password:
+            self.log("ERROR: enter the router IP and its root password.")
+            return
+        dry_run = self.rts_dry_run_var.get()
+        self.rts_busy = True
+        self.rts_button.configure(state="disabled", text="Working...")
+        self.rts_signin_button.configure(state="disabled")
+        self.flash_button.configure(state="disabled")
+        self.rts_info_var.set("(checking...)")
+        self._set_rts_progress(0.0, "")
+        self._clear_log()
+        threading.Thread(target=self._rts_worker, args=(host, password, dry_run), daemon=True).start()
+
+    def _on_rts_confirm(self, request):
+        info = request.info
+        self.rts_info_var.set(
+            f"MAC       {info.mac}\nChromeFi  {info.firmware_version or '?'}\nLicense   active "
+            f"(device {info.device_id})")
+        dialog = _ConfirmMacDialog(self, info, self.rts_dry_run_var.get())
+        self.wait_window(dialog)
+        request.confirmed = dialog.result
+        request.event.set()
+
+    def _rts_worker(self, host, password, dry_run):
+        lines = []
+        unit = "unknown"
+
+        def say(text):
+            lines.append(text)
+            self.log(text)
+
+        def stage(fraction, text):
+            self.log_queue.put(_RtsProgress(fraction, text))
+
+        result = "failed"
+        cli = None
+        try:
+            say(f"=== Chromefi-rts tool{' (test only)' if dry_run else ''}: {host} ===")
+            stage(0.02, "Connecting over SSH...")
+            cli = rts.connect(host, password)
+            say(f"Connected as root@{host}.")
+
+            stage(0.05, "Checking the router...")
+            info = rts.inspect_router(cli)
+            unit = info.mac.replace(":", "").upper()
+            say(f"   board {info.board}   MAC {info.mac}   firmware {info.release} "
+                f"(ChromeFi {info.firmware_version or '?'})")
+            say(f"   flash: {info.flash}")
+            say(f"   u-boot md5 {info.uboot_md5}   ART md5 {info.art_md5}  (both stay as they are)")
+            say(f"   MemAvailable {info.mem_available_kb // 1024} MB")
+
+            stage(0.10, "Checking the license with ChromeFi Manager...")
+            say(f"Asking ChromeFi Manager for the stock image (license device {info.device_id})...")
+            data = rts.fetch_stock_image(self.api_session, remote_firmware.DEFAULT_API_BASE,
+                                         info.license_key, info.device_id)
+            sha = rts.check_image(data)
+            say(f"   License active. Stock image {len(data)} bytes, SHA-256 {sha}: OK")
+            need_kb = len(data) // 1024 + 2048
+            if info.mem_available_kb < need_kb:
+                raise rts.RtsError(f"Not enough free RAM on the router ({info.mem_available_kb} KB, need "
+                                   f"{need_kb} KB). Reboot it and retry.")
+
+            stage(0.15, "Waiting for you to confirm...")
+            request = _RtsConfirm(info)
+            self.log_queue.put(request)
+            request.event.wait()
+            if not request.confirmed:
+                say("Cancelled: nothing was changed.")
+                result = "cancelled"
+                return
+
+            stage(0.15, "Uploading the stock image...")
+            say(f"Uploading to {rts.REMOTE_PATH}...")
+            test = rts.upload_and_test(cli, data, sha,
+                                       lambda f: self.log_queue.put(_RtsProgress(0.15 + 0.25 * f)))
+            say("   SHA-256 on the router: OK")
+            say(f"   sysupgrade -T -F -n: {test}")
+
+            if dry_run:
+                rts.remove_upload(cli)
+                say("=== Test only: every check passed. Nothing was written; the upload was removed. ===")
+                stage(1.0, "Test passed. Nothing was written.")
+                result = "dry-run"
+                return
+
+            stage(0.40, "Freeing the license in ChromeFi Manager...")
+            try:
+                rts.release_license(self.api_session, remote_firmware.DEFAULT_API_BASE,
+                                    info.license_key, info.device_id)
+            except rts.RtsError:
+                rts.remove_upload(cli)
+                raise
+            say(f"   License freed in ChromeFi Manager (it was on device {info.device_id}); it can be "
+                "activated on another machine.")
+
+            stage(0.40, "Flashing. Do not power off the router.")
+            say("Flashing (sysupgrade -F -n). Do not power off the router.")
+            try:
+                rts.start_flash(cli)
+            except Exception as exc:
+                raise rts.RtsError(
+                    f"Could not start the flash ({exc}). The license was already freed, but this router may "
+                    "still run ChromeFi: check it, and re-activate its license on its admin page if it does.") from None
+            cli = None
+            say(f"Waiting up to {rts.WAIT_SECONDS} s for stock at {rts.STOCK_IP}...")
+            result = rts.wait_for_stock(
+                info.mac, say, lambda f: self.log_queue.put(_RtsProgress(0.40 + 0.60 * f)))
+            if result == "ok":
+                say("=== Done: the router is on COMFAST stock (http://192.168.10.1, admin/admin). ===")
+                say("Stock formats its settings area on first boot; leave it powered for another minute.")
+                stage(1.0, "Done: back on COMFAST stock.")
+            else:
+                stage(1.0, "Flashed, but not confirmed. See the log.")
+        except rts.RtsError as exc:
+            say(f"STOP: {exc}")
+            stage(0.0, "Stopped. See the log.")
+        except Exception as exc:  # paramiko/network surprises: report, never crash the app
+            say(f"STOP: unexpected error: {exc}")
+            stage(0.0, "Stopped. See the log.")
+        finally:
+            if cli is not None:
+                cli.close()
+            self._save_rts_log(unit, result, lines)
+            self.log_queue.put(_RtsDone(result))
+
+    def _save_rts_log(self, unit, result, lines):
+        try:
+            RTS_LOG_DIR.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            path = RTS_LOG_DIR / f"{unit}-{stamp}-{result}.log"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.log(f"Log saved: {path}")
+        except OSError as exc:
+            self.log(f"WARNING: could not save the log ({exc}).")
+
+    def _on_rts_finished(self, result):
+        self.rts_busy = False
+        self.rts_button.configure(state="normal", text="Return to stock")
+        self.rts_signin_button.configure(state="normal")
+        if not self.is_busy and not self.updating_flasher:
+            self.flash_button.configure(state="normal")
+        if result not in ("ok", "dry-run", "cancelled"):
+            self.rts_info_var.set(self.rts_info_var.get().replace("(checking...)", "(not checked)"))
 
     # ---------- persistence ----------
 
