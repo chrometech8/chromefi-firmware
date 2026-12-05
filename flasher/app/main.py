@@ -1,5 +1,6 @@
 import datetime
 import json
+import os
 import queue
 import sys
 import threading
@@ -834,7 +835,18 @@ class App(ctk.CTk):
             self.updating_flasher = False
             self.log(f"ERROR: could not start the updater: {exc}")
             return
-        self.after(600, self.destroy)
+        self.after(600, self._exit_for_update)
+
+    def _exit_for_update(self):
+        """Ends the process for good: the updater copies the new files only
+        once this PID is gone, and a leftover thread or open port must not
+        keep it alive after the window closes."""
+        try:
+            if self.kept_stock_address is not None:
+                self.kept_stock_address.release()
+            self.destroy()
+        finally:
+            os._exit(0)
 
     def _on_firmware_refreshed(self, fetched, error):
         self.checking_updates = False

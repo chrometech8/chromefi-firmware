@@ -14,7 +14,7 @@ helper waits for this process to exit, copies the new files over the app
 folder (robocopy, so everything not in the new build - downloaded ESP32
 firmware, last_config.json - is kept), and relaunches the app. If the copy
 fails, the old version is relaunched and UPDATE_FAILED_MARKER tells it to
-say so in its log.
+say so in its log. Each step is written to update.log next to the app.
 """
 
 import os
@@ -112,45 +112,71 @@ def download_and_stage(session: requests.Session, url: str, progress_fn=lambda f
     raise RuntimeError(f"the downloaded update doesn't contain {EXE_NAME}")
 
 
+UPDATE_LOG = "update.log"
+# How long the helper waits for this process to end before closing it
+# itself (seconds; the app exits within one after starting the helper).
+WAIT_FOR_EXIT_SECS = 30
+
+
 def launch_updater_and_exit_soon(staged_dir: Path, app_dir: Path) -> None:
     """Starts the detached helper that applies the update once this process
-    has exited. The caller must close the app right after this returns."""
+    has exited. The caller must exit the process right after this returns
+    (App._exit_for_update: destroy, then os._exit)."""
     pid = os.getpid()
     work_dir = staged_dir
     while work_dir.parent != work_dir and not work_dir.name.startswith("chromefi-flasher-update-"):
         work_dir = work_dir.parent
     marker = app_dir / UPDATE_FAILED_MARKER
+    log = app_dir / UPDATE_LOG
+    exe = app_dir / EXE_NAME
     script = Path(tempfile.gettempdir()) / f"chromefi-flasher-update-{pid}.cmd"
 
     # Full System32 paths: the helper must not pick up a same-named tool
     # (Git's find/timeout) from PATH. `ping` is the delay because `timeout`
-    # refuses to run without a console, and this helper has none.
-    sys32 = r"%SystemRoot%\System32"
-    script.write_text(
-        "@echo off\r\n"
-        "rem ChromeFi Flasher self-update helper (auto-generated, deletes itself).\r\n"
-        ":wait\r\n"
-        f'"{sys32}\\tasklist.exe" /FI "PID eq {pid}" /NH 2>nul | "{sys32}\\find.exe" " {pid} " >nul'
-        f' && ("{sys32}\\ping.exe" -n 2 127.0.0.1 >nul & goto wait)\r\n'
-        f'"{sys32}\\Robocopy.exe" "{staged_dir}" "{app_dir}" /E /R:5 /W:1 /XF last_config.json'
-        " /NFL /NDL /NJH /NJS /NP >nul\r\n"
-        f'if %ERRORLEVEL% GEQ 8 (echo The update could not be copied into this folder. > "{marker}")\r\n'
-        f'start "" "{app_dir / EXE_NAME}"\r\n'
-        f'rmdir /s /q "{work_dir}" >nul 2>&1\r\n'
-        '(goto) 2>nul & del "%~f0"\r\n',
-        encoding="utf-8",
-        # The lines already end in \r\n. Without newline="" Python's text
-        # mode turns each \n into \r\n again, giving \r\r\n, and cmd then
-        # can't find the ":wait" label: the helper quits at its first
-        # "goto wait" (while the old app is still closing), so the update is
-        # never copied and the app never reopens.
-        newline="",
-    )
+    # refuses to run without a console. Every step goes to update.log next
+    # to the app, so a failed update can be diagnosed. The wait is bounded:
+    # if the old process is still there after WAIT_FOR_EXIT_SECS (a stuck
+    # thread, a serial port that won't close), it is ended, since waiting
+    # for it forever meant the update was never copied and the app never
+    # came back. No parentheses inside the if block's messages: cmd would
+    # end the block there.
+    def tool(name: str) -> str:
+        return f'"%SystemRoot%\\System32\\{name}"'
+
+    lines = [
+        "@echo off",
+        "rem ChromeFi Flasher self-update helper (auto-generated, deletes itself).",
+        f'set "LOG={log}"',
+        f'echo [%date% %time%] Waiting for the Flasher, PID {pid}, to close. > "%LOG%"',
+        "set /a tries=0",
+        ":wait",
+        f'{tool("tasklist.exe")} /FI "PID eq {pid}" /NH 2>nul | {tool("find.exe")} " {pid} " >nul || goto closed',
+        "set /a tries+=1",
+        f"if %tries% GEQ {WAIT_FOR_EXIT_SECS} goto force",
+        f"{tool('ping.exe')} -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":force",
+        f'echo [%date% %time%] Still running after {WAIT_FOR_EXIT_SECS} s; closing it. >> "%LOG%"',
+        f'{tool("taskkill.exe")} /F /PID {pid} >> "%LOG%" 2>&1',
+        f"{tool('ping.exe')} -n 3 127.0.0.1 >nul",
+        ":closed",
+        'echo [%date% %time%] Copying the new version. >> "%LOG%"',
+        f'{tool("Robocopy.exe")} "{staged_dir}" "{app_dir}" /E /R:20 /W:1 /XF last_config.json {UPDATE_LOG}'
+        f' /NFL /NDL /NJH /NP >> "%LOG%" 2>&1',
+        "set rc=%ERRORLEVEL%",
+        'echo [%date% %time%] Copy finished, robocopy code %rc%. >> "%LOG%"',
+        f'if %rc% GEQ 8 echo The update could not be copied into this folder, robocopy code %rc%. See {UPDATE_LOG}. > "{marker}"',
+        f'start "" /D "{app_dir}" "{exe}"',
+        'echo [%date% %time%] Started the Flasher again. >> "%LOG%"',
+        f'rmdir /s /q "{work_dir}" >nul 2>&1',
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    # newline="": the lines are joined with \r\n already; text mode would
+    # turn each \n into \r\n again, and cmd then can't find the labels.
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8", newline="")
 
     # A hidden console (CREATE_NO_WINDOW), not none: under DETACHED_PROCESS
-    # tasklist hangs in the wait loop, so the helper never got past it
-    # (v1.0.6 and earlier: the update was never copied and the app never
-    # reopened). The helper still outlives this process either way.
+    # tasklist hangs in the wait loop. The helper outlives this process.
     flags = 0
     for name in ("CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):
         flags |= getattr(subprocess, name, 0)
