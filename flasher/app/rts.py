@@ -152,7 +152,8 @@ def connect(host: str, password: str, user: str = "root",
         except (OSError, paramiko.SSHException) as exc:
             first_error = first_error or exc
     raise RtsError(f"Cannot reach {host} over SSH ({first_error}). Is the PC wired to the router's LAN side "
-                   "and in its network (10.0.0.x, or by DHCP from the router)?")
+                   "and in its network (10.0.0.x, or by DHCP from the router)? Over the router's WiFi, SSH "
+                   "first has to be allowed on its admin page: System > Features & Access > SSH over WiFi.")
 
 
 def _run(cli: paramiko.SSHClient, cmd: str, timeout: int = 60) -> tuple[int, str, str]:
@@ -424,13 +425,26 @@ class PcLink:
     dhcp: bool
     adapter_has_stock_ip: bool  # this adapter already has a 192.168.10.x address
     other_has_stock_subnet: bool  # another adapter (office Wi-Fi...) is on 192.168.10.x
+    wifi: bool = False  # the PC reaches the router over its WiFi, not a cable
 
 
-def inspect_pc(cli: paramiko.SSHClient, api_base: str) -> PcLink:
-    """Which adapter reaches the router, and is anything about this PC going
-    to break the run? Raises RtsError when ChromeFi Manager would be reached
-    through the router itself (an unpaid portal client gets no internet, so
-    every Manager call would time out)."""
+def _manager_reachable(api_base: str) -> bool:
+    """Any real HTTPS answer from ChromeFi Manager. A captive portal can't
+    fake one (it can't present Manager's certificate)."""
+    try:
+        requests.get(f"{api_base}/auth/session/", timeout=8)
+        return True
+    except requests.RequestException:
+        return False
+
+
+def inspect_pc(cli: paramiko.SSHClient, api_base: str, log: Callable[[str], None] = lambda m: None) -> PcLink:
+    """Which adapter reaches the router (cable or its WiFi), and is anything
+    about this PC going to break the run? Raises RtsError when ChromeFi
+    Manager is reached through the router itself and doesn't answer: an
+    unpaid portal client gets no internet, so every Manager call would time
+    out. Through the router is fine when it does answer (the PC is an
+    always-allowed device on the IP Binding page, or has paid time)."""
     if os.name != "nt":
         return PcLink(None, "", False, False, False)
     local_ip = cli.get_transport().sock.getsockname()[0]
@@ -446,21 +460,26 @@ def inspect_pc(cli: paramiko.SSHClient, api_base: str) -> PcLink:
         "$s = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.10.*' }); "
         "$mine = @($s | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex }).Count; "
         "$other = @($s | Where-Object { $_.InterfaceIndex -ne $a.InterfaceIndex }).Count; "
+        "$w = (Get-NetAdapter -InterfaceIndex $a.InterfaceIndex -ErrorAction SilentlyContinue).PhysicalMediaType; "
         + (f"$r = (Find-NetRoute -RemoteIPAddress '{manager_ip}' -ErrorAction SilentlyContinue | "
            "Select-Object -First 1).InterfaceIndex; " if manager_ip else "$r = ''; ")
-        + "'{0}|{1}|{2}|{3}|{4}|{5}' -f $a.InterfaceIndex, $a.InterfaceAlias, $i.Dhcp, $mine, $other, $r"
+        + "'{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f $a.InterfaceIndex, $a.InterfaceAlias, $i.Dhcp, $mine, $other, $r, $w"
     )
     parts = info.split("|")
-    if len(parts) != 6 or not parts[0].isdigit():
+    if len(parts) != 7 or not parts[0].isdigit():
         return PcLink(None, "", False, False, False)
-    index, alias, dhcp, mine, other, manager_if = parts
+    index, alias, dhcp, mine, other, manager_if, media = parts
+    wifi = "802.11" in media
     if manager_if == index:
-        raise RtsError(
-            f"This PC reaches ChromeFi Manager through {alias}, the cable to the ChromeFi router, where it is an "
-            "unpaid portal client with no internet. Connect the PC to the internet another way (Wi-Fi, another "
-            f"network), and give {alias} a fixed address in the router's LAN without a gateway (e.g. 10.0.0.50, "
-            "mask 255.255.0.0, gateway empty), then retry. Nothing was changed.")
-    return PcLink(int(index), alias, dhcp.lower() == "enabled", mine != "0", other != "0")
+        if not _manager_reachable(api_base):
+            how = "the router's WiFi" if wifi else "the cable to the ChromeFi router"
+            raise RtsError(
+                f"This PC reaches ChromeFi Manager through {alias}, {how}, where it is an unpaid portal client "
+                "with no internet. Either let this PC online through the router (on its admin page, IP Binding: "
+                "add this PC as always allowed), or connect it to the internet another way. Nothing was changed.")
+        log(f"   This PC's internet goes through the router ({alias}); ChromeFi Manager answers, so that's fine "
+            "until the flash.")
+    return PcLink(int(index), alias, dhcp.lower() == "enabled", mine != "0", other != "0", wifi)
 
 
 class StockAddress:
@@ -591,9 +610,97 @@ def _neighbor_mac(ip: str, index: int | None) -> str | None:
     return m.group(0).replace("-", ":").lower() if m else None
 
 
+def stock_ssid(mac: str) -> str:
+    """Stock's own 2.4 GHz network name: COMFAST_ plus the last two bytes of
+    its MAC (lib/wifi/mac80211.sh), e.g. COMFAST_8139_2G. Open, no password."""
+    return "COMFAST_" + mac.replace(":", "").replace("-", "")[-4:].upper() + "_2G"
+
+
+_WLAN_SCAN = r"""
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class ChromeFiWlan {
+  [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(uint v, IntPtr r, out uint nv, out IntPtr h);
+  [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr list);
+  [DllImport("wlanapi.dll")] static extern int WlanScan(IntPtr h, ref Guid g, IntPtr s, IntPtr ie, IntPtr r);
+  [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h, IntPtr r);
+  public static void Scan() {
+    uint nv; IntPtr h; if (WlanOpenHandle(2, IntPtr.Zero, out nv, out h) != 0) return;
+    IntPtr list; WlanEnumInterfaces(h, IntPtr.Zero, out list);
+    int n = Marshal.ReadInt32(list);
+    for (int i = 0; i < n; i++) {
+      Guid g = (Guid)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + 8 + i * 532), typeof(Guid));
+      WlanScan(h, ref g, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    }
+    WlanCloseHandle(h, IntPtr.Zero);
+  }
+}
+'@
+[ChromeFiWlan]::Scan()
+"""
+
+_OPEN_PROFILE = """<?xml version="1.0"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+  <name>{ssid}</name>
+  <SSIDConfig><SSID><name>{ssid}</name></SSID></SSIDConfig>
+  <connectionType>ESS</connectionType>
+  <connectionMode>manual</connectionMode>
+  <MSM><security><authEncryption>
+    <authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX>
+  </authEncryption></security></MSM>
+</WLANProfile>
+"""
+
+
+def _netsh(*args: str, timeout: int = 20) -> tuple[int, str]:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        r = subprocess.run(["netsh", "wlan", *args], capture_output=True, text=True, timeout=timeout,
+                           creationflags=flags)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def _wifi_connected_to(alias: str, ssid: str) -> bool:
+    _, out = _netsh("show", "interfaces")
+    block = ""
+    for chunk in re.split(r"\n\s*\n", out):
+        if re.search(rf"^\s*Name\s*:\s*{re.escape(alias)}\s*$", chunk, re.M):
+            block = chunk
+    return bool(re.search(r"^\s*State\s*:\s*connected", block, re.M)) and bool(
+        re.search(rf"^\s*SSID\s*:\s*{re.escape(ssid)}\s*$", block, re.M))
+
+
+def _join_stock_wifi(pc: PcLink, ssid: str, profile_added: list) -> bool:
+    """One attempt to put the PC's WiFi on stock's open network. The profile
+    is added once (current user, manual: Windows never joins it by itself
+    later); a scan first, since stock's network appears only after its
+    first boot and netsh connects only to networks in the last scan."""
+    if not profile_added:
+        path = Path(tempfile.gettempdir()) / f"chromefi-{ssid}.xml"
+        path.write_text(_OPEN_PROFILE.format(ssid=ssid), encoding="utf-8")
+        rc, _ = _netsh("add", "profile", f"filename={path}", f"interface={pc.alias}", "user=current")
+        path.unlink(missing_ok=True)
+        if rc != 0:
+            return False
+        profile_added.append(True)
+    _powershell(_WLAN_SCAN, timeout=30)
+    time.sleep(4)
+    _netsh("connect", f"name={ssid}", f"ssid={ssid}", f"interface={pc.alias}")
+    for _ in range(10):
+        if _wifi_connected_to(pc.alias, ssid):
+            return True
+        time.sleep(1)
+    return False
+
+
 def wait_for_stock(mac: str, pc: PcLink, can_reach: bool, log: Callable[[str], None],
                    progress_fn: Callable[[float], None], wait: int = WAIT_SECONDS) -> str:
-    """'ok', 'unverified' (not checked, or no answer in time) or 'mac-mismatch'."""
+    """'ok', 'unverified' (not checked, or no answer in time) or 'mac-mismatch'.
+    Over WiFi the PC drops off the router when it reboots; it then joins
+    stock's own open network (stock_ssid), which gives it a 192.168.10.x
+    address, to check it."""
     if not can_reach and pc.other_has_stock_subnet:
         # 192.168.10.1 would be some other network's router, not this unit.
         log(f"   Not checking: another network on this PC also uses 192.168.10.x, and {pc.alias} has no "
@@ -604,8 +711,17 @@ def wait_for_stock(mac: str, pc: PcLink, can_reach: bool, log: Callable[[str], N
     while time.time() - t0 < 60:
         progress_fn((time.time() - t0) / wait)
         time.sleep(1)
+    ssid, joined, profile_added = stock_ssid(mac), False, []
+    if pc.wifi:
+        log(f"   Joining stock's WiFi {ssid} once it appears...")
     while time.time() - t0 < wait:
         progress_fn((time.time() - t0) / wait)
+        if pc.wifi and not joined:
+            joined = _join_stock_wifi(pc, ssid, profile_added)
+            if not joined:
+                time.sleep(3)
+                continue
+            log(f"   This PC is on {ssid} now (it goes back to your usual WiFi when you pick it).")
         if _http_up(STOCK_IP):
             log(f"   Stock web UI answers after {time.time() - t0:.0f} s.")
             seen = _neighbor_mac(STOCK_IP, pc.index)
@@ -615,6 +731,8 @@ def wait_for_stock(mac: str, pc: PcLink, can_reach: bool, log: Callable[[str], N
             log(f"   MAC seen {seen}, expected {mac}. Check the unit before using it.")
             return "mac-mismatch"
         time.sleep(5)
+    if pc.wifi and not joined:
+        log(f"   {ssid} did not show up on this PC's WiFi after {wait} s.")
     log(f"   No answer from {STOCK_IP} after {wait} s.")
     log("   Open http://192.168.10.1 from a PC with a 192.168.10.x address to check it. If the router "
         "never comes back, it needs serial recovery (openwrt/tools/recovery/README.md).")

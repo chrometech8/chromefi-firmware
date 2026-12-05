@@ -872,9 +872,13 @@ PAUSE_MAX_SECS=$(( 30 * 86400 ))
 #     be resumed.
 #   ssh_enabled: the SSH server runs at all. Unset = on, so ChromeTech
 #     support always has a way in unless the owner deliberately closes it.
-#     Off also closes the wired port (WiFi never reaches SSH either way -
-#     gen-nft.sh drops port 22 there). Locked out with SSH off: failsafe
-#     mode, openwrt/tools/recovery/FAILSAFE.md.
+#     Off also closes the wired port, WiFi included. Locked out with SSH
+#     off: failsafe mode, openwrt/tools/recovery/FAILSAFE.md.
+#   ssh_wifi_enabled: SSH may also be reached over the WiFi (e.g. a
+#     technician whose PC has no cable, for the Flasher's return-to-stock
+#     tool). Unset = off: gen-nft.sh's bridge guard drops port 22 from every
+#     WiFi interface, so customers on the open WiFi can't even try the root
+#     password. Not kept by a factory reset.
 pause_allowed() {
 	cfg_read _pa pause_enabled
 	[ "$_pa" != "0" ]
@@ -892,6 +896,22 @@ ssh_apply() {
 	else
 		/etc/init.d/dropbear enabled || /etc/init.d/dropbear enable
 		pidof dropbear >/dev/null || /etc/init.d/dropbear start >/dev/null 2>&1
+	fi
+	return 0
+}
+
+# Loads or removes gen-nft.sh's WiFi SSH guard (GUARD_FILE) to match
+# ssh_wifi_enabled: run by gen-nft.sh on every rebuild, and on every change.
+SSH_GUARD_FILE="$STATE_DIR/chromefi-guard.nft"
+ssh_wifi_apply() {
+	cfg_read _swa ssh_wifi_enabled
+	if [ "$_swa" = "1" ]; then
+		nft delete table bridge chromefi_guard 2>/dev/null
+		return 0
+	fi
+	if ! nft -f "$SSH_GUARD_FILE" 2>/dev/null; then
+		nft delete table bridge chromefi_guard 2>/dev/null
+		logger -t chromefi "SSH WiFi guard not loaded (kmod-nft-bridge missing?) - SSH reachable from WiFi, still password-protected"
 	fi
 	return 0
 }

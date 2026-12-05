@@ -205,7 +205,7 @@ For technicians this is the **Chromefi-rts tool** tab in the ChromeFi Flasher. I
 
 `chromefi_to_stock.py` writes `CF-EW71-stock-PUYA.bin` over a running ChromeFi unit, over SSH. No serial cable is needed. It **wipes ChromeFi**: license, settings, rates, vouchers and sales. It's for staff on the bench, not for owners.
 
-Needs: the PC wired to the router's LAN side and on 10.0.0.x, SSH on (the default), the root password, and about 7 MB of free RAM (the tool checks). To check the result automatically, the PC also needs a 192.168.10.x address, e.g. `New-NetIPAddress -InterfaceAlias "Ethernet 2" -IPAddress 192.168.10.50 -PrefixLength 24` (remove it afterwards). The Flasher's rts tab does this itself.
+Needs: the PC wired to the router's LAN side and on 10.0.0.x, or on the router's WiFi once its owner turns on System → Features & Access → SSH over WiFi (then the PC also needs internet: add it as always allowed under IP Binding, and after the flash the tool joins stock's open COMFAST_xxxx_2G network to check the unit), SSH on (the default), the root password, and about 7 MB of free RAM (the tool checks). To check the result automatically, the PC also needs a 192.168.10.x address, e.g. `New-NetIPAddress -InterfaceAlias "Ethernet 2" -IPAddress 192.168.10.50 -PrefixLength 24` (remove it afterwards). The Flasher's rts tab does this itself.
 
 ```powershell
 # prompts for the root password, 3 tries (or set $env:CHROMEFI_ROOT_PASS for the session; never write it into a file)

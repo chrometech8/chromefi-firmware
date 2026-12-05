@@ -577,8 +577,9 @@ class App(ctk.CTk):
         self.rts_signin_button.pack(fill="x", pady=(8, 0))
 
         body = make_card(parent, "Router",
-                         help_text="Wire the PC to the router's LAN side. The root password is used for "
-                                   "this run only and never saved.")
+                         help_text="Wire the PC to the router's LAN side, or join its WiFi after turning on "
+                                   "System > Features & Access > SSH over WiFi on its admin page. The root "
+                                   "password is used for this run only and never saved.")
         self.rts_host_var = ctk.StringVar(value="10.0.0.1")
         self.rts_password_var = ctk.StringVar()
         self._labeled_entry(body, "Router IP", self.rts_host_var)
@@ -1044,7 +1045,7 @@ class App(ctk.CTk):
             stage(0.02, "Connecting over SSH...")
             cli, host = rts.connect(host, password, log=say)
             say(f"Connected as root@{host}.")
-            pc = rts.inspect_pc(cli, remote_firmware.DEFAULT_API_BASE)
+            pc = rts.inspect_pc(cli, remote_firmware.DEFAULT_API_BASE, log=say)
 
             stage(0.05, "Checking the router...")
             info = rts.inspect_router(cli)
@@ -1054,6 +1055,9 @@ class App(ctk.CTk):
             say(f"   flash: {info.flash}")
             say(f"   u-boot md5 {info.uboot_md5}   ART md5 {info.art_md5}  (both stay as they are)")
             say(f"   MemAvailable {info.mem_available_kb // 1024} MB")
+            if pc.wifi:
+                say(f"   This PC is on the router's WiFi ({pc.alias}). After the flash it joins stock's own "
+                    f"open WiFi, {rts.stock_ssid(info.mac)}, to check the unit.")
 
             stage(0.10, "Checking the license with ChromeFi Manager...")
             say(f"Asking ChromeFi Manager for the stock image (license device {info.device_id})...")
@@ -1075,9 +1079,10 @@ class App(ctk.CTk):
                 result = "cancelled"
                 return
 
-            if not dry_run:
+            if not dry_run and not pc.wifi:
                 # Asked now, while the technician is at the PC for the UAC
-                # prompt; applied only once the flash has started.
+                # prompt; applied only once the flash has started. Not over
+                # WiFi: stock's own WiFi hands out addresses itself.
                 stage(0.15, "Preparing this PC to reach stock at 192.168.10.1...")
                 stock_address = rts.prepare_stock_address(pc, say)
 
@@ -1114,8 +1119,8 @@ class App(ctk.CTk):
                     f"Could not start the flash ({exc}). The license was already freed, but this router may "
                     "still run ChromeFi: check it, and re-activate its license on its admin page if it does.") from None
             cli = None
-            added = stock_address.go(say)
-            can_reach = pc.adapter_has_stock_ip or added
+            added = stock_address.go(say) if stock_address is not None else False
+            can_reach = pc.wifi or pc.adapter_has_stock_ip or added
             say(f"Waiting up to {rts.WAIT_SECONDS} s for stock at {rts.STOCK_IP}...")
             result = rts.wait_for_stock(
                 info.mac, pc, can_reach, say, lambda f: self.log_queue.put(_RtsProgress(0.40 + 0.60 * f)))

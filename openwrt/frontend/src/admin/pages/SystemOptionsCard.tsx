@@ -3,7 +3,7 @@ import { Alert, Badge, Button, Card, Checkbox, Modal, Text, Toggle } from '@ds'
 import { ApiError } from '../../api.ts'
 import { getSystemOptions, saveSystemOptions, type SystemOptions } from '../api.ts'
 
-type Key = 'pause_enabled' | 'ssh_enabled'
+type Key = 'pause_enabled' | 'ssh_enabled' | 'ssh_wifi_enabled'
 
 /** System page: feature switches (cgi-bin/system-options). */
 export function SystemOptionsCard() {
@@ -13,6 +13,8 @@ export function SystemOptionsCard() {
   // Turning SSH off goes through a warning first; the switch stays on until confirmed.
   const [sshWarning, setSshWarning] = useState(false)
   const [understood, setUnderstood] = useState(false)
+  // Turning SSH over the WiFi on goes through a warning too; off is immediate.
+  const [wifiWarning, setWifiWarning] = useState(false)
 
   useEffect(() => {
     getSystemOptions()
@@ -43,6 +45,14 @@ export function SystemOptionsCard() {
     setSshWarning(true)
   }
 
+  function onSshWifiToggle(on: boolean) {
+    if (!on) {
+      save('ssh_wifi_enabled', false)
+      return
+    }
+    setWifiWarning(true)
+  }
+
   return (
     <Card>
       <div className="flex flex-col gap-4">
@@ -68,9 +78,22 @@ export function SystemOptionsCard() {
                 disabled={busy !== null}
                 label="SSH access"
                 hint={
-                  opts.ssh_enabled
-                    ? 'Remote login for support, over the wired port only (never over the WiFi).'
-                    : 'Off everywhere, wired port included. Turn it back on here when support needs it.'
+                  !opts.ssh_enabled
+                    ? 'Off everywhere, wired port included. Turn it back on here when support needs it.'
+                    : opts.ssh_wifi_enabled
+                      ? 'Remote login for support, over the wired port and the WiFi.'
+                      : 'Remote login for support, over the wired port only.'
+                }
+              />
+              <Toggle
+                checked={opts.ssh_wifi_enabled === 1}
+                onChange={onSshWifiToggle}
+                disabled={busy !== null || !opts.ssh_enabled}
+                label="SSH over WiFi"
+                hint={
+                  opts.ssh_wifi_enabled
+                    ? 'Anyone on the WiFi can reach the SSH login. Turn this off once the technician is done.'
+                    : 'Off: only a PC on the wired port can reach SSH. Turn on for a technician without a cable (e.g. the ChromeFi Flasher’s return-to-stock tool).'
                 }
               />
               <div>
@@ -133,6 +156,45 @@ export function SystemOptionsCard() {
             checked={understood}
             onChange={setUnderstood}
           />
+        </div>
+      </Modal>
+
+      <Modal
+        open={wifiWarning}
+        onClose={() => setWifiWarning(false)}
+        title="Allow SSH over the WiFi?"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-3">
+            <Button variant="secondary" onPress={() => setWifiWarning(false)}>
+              Keep it wired only
+            </Button>
+            <Button
+              variant="danger"
+              loading={busy === 'ssh_wifi_enabled'}
+              onPress={async () => {
+                if (await save('ssh_wifi_enabled', true)) setWifiWarning(false)
+              }}
+            >
+              Allow over WiFi
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <Alert tone="warning">
+            Your WiFi is open, so every customer’s phone could reach the router’s SSH login while this is on.
+          </Alert>
+          <ul className="flex list-disc flex-col gap-2 pl-5 text-sm text-text">
+            <li>
+              <strong className="text-text-heading">The root password still protects it.</strong> Nobody gets in
+              without it, but customers can try.
+            </li>
+            <li>
+              <strong className="text-text-heading">Turn it off when the technician is done.</strong> It stays on
+              after reboots and firmware updates until you turn it off here; a factory reset turns it off.
+            </li>
+          </ul>
         </div>
       </Modal>
     </Card>

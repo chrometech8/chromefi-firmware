@@ -16,7 +16,7 @@
 
 The guest WiFi is open, so every customer shares the LAN with the router's services. `rootfs/etc/uci-defaults/99-chromefi-security` (also re-runs after every sysupgrade) and `gen-nft.sh` enforce:
 
-- Root has ChromeTech's support password (SHA-512 hash in `99-chromefi-security`, re-applied on every update). SSH password login stays on; the `bridge chromefi_guard` table drops port 22 from WiFi ports, so SSH is wired-port only (needs `kmod-nft-bridge`). Don't bake personal SSH keys into the image.
+- Root has ChromeTech's support password (SHA-512 hash in `99-chromefi-security`, re-applied on every update). SSH password login stays on; the `bridge chromefi_guard` table drops port 22 from WiFi ports, so SSH is wired-port only (needs `kmod-nft-bridge`). The owner can lift that from System → Features & Access → SSH over WiFi (`ssh_wifi_enabled`, off by default, not kept by a factory reset; `config.sh ssh_wifi_apply` loads or drops the guard), for a technician without a cable. Don't bake personal SSH keys into the image.
 - Code lock: `/etc/init.d/chromefi-codelock` read-only bind-mounts `/www` and the ChromeFi scripts from `/rom` at boot, so edits on a unit fail and modified copies are ignored and logged (`logread | grep codelock`). Code changes ship only via a new image, never by copying files onto a unit. `build-image.sh` sets exec bits because the ROM copies can't be chmod'ed. `/etc/config` and `/etc/pisowifi/data/` stay writable.
 - Guest and ESP32-link WiFi use `isolate` + `bridge_isolate`: customers can reach the router, never each other or the ESP32.
 - New shared secrets must pass `secret_is_weak` (16+ chars, not a MAC). The Flasher generates random 24-char ones. Never derive a secret from anything observable.

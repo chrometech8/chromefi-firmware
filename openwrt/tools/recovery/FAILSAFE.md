@@ -167,7 +167,7 @@ Without failsafe, the same reset can be done with the reset button while the rou
 
 ## Why the router can end up locked
 
-- **SSH** is on by default and only ever reachable from the wired port, never over the WiFi. The owner can turn it off under System → Features & Access, behind a warning. That setting survives reboots and firmware updates, so only the admin page or this procedure turns it back on.
+- **SSH** is on by default and reachable from the wired port only, unless the owner turns on **SSH over WiFi** (same page, off by default, behind a warning, turned off by a factory reset). The owner can turn it off under System → Features & Access, behind a warning. That setting survives reboots and firmware updates, so only the admin page or this procedure turns it back on.
 - **The admin password** is the owner's own. ChromeTech can't recover it, only reset it as above.
 - **The root password for SSH** is ChromeTech's support password. Every firmware update sets it again (`rootfs/etc/uci-defaults/99-chromefi-security`). It isn't written down in this repository.
 

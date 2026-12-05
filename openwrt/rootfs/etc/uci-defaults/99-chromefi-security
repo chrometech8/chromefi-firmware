@@ -25,7 +25,8 @@ fi
 # --- SSH: password login stays on (needs the root password above). With
 # an empty password gone, gen-nft.sh's bridge guard also drops port 22
 # from every WiFi interface, so SSH is reachable only from the wired port -
-# customers can't even try passwords over the WiFi.
+# customers can't even try passwords over the WiFi - unless the owner turns
+# on SSH over WiFi (System > Features & Access, ssh_wifi_enabled).
 for s in $(uci -q show dropbear | sed -n 's/^\(dropbear\.[^.=]*\)=dropbear$/\1/p'); do
 	uci set "$s.PasswordAuth=on"
 	uci set "$s.RootPasswordAuth=on"

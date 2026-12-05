@@ -199,9 +199,9 @@ export type TimeRecords = {
   paused: (TimeRecord & { paused_at: number })[]
 }
 /** System page switches (cgi-bin/system-options). */
-export type SystemOptions = { pause_enabled: 0 | 1; ssh_enabled: 0 | 1; ssh_running: 0 | 1 }
+export type SystemOptions = { pause_enabled: 0 | 1; ssh_enabled: 0 | 1; ssh_wifi_enabled: 0 | 1; ssh_running: 0 | 1 }
 export const getSystemOptions = () => apiJson<SystemOptions>(apiGet('system-options'))
-export const saveSystemOptions = (o: { pause_enabled?: 0 | 1; ssh_enabled?: 0 | 1 }) =>
+export const saveSystemOptions = (o: { pause_enabled?: 0 | 1; ssh_enabled?: 0 | 1; ssh_wifi_enabled?: 0 | 1 }) =>
   apiJson<SystemOptions>(apiPost('system-options', o))
 
 /** NAS Management (cgi-bin/network). */
