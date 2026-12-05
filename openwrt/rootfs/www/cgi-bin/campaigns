@@ -107,6 +107,8 @@ image/jpeg*)
 	[ "${#id}" -le 6 ] && exists "$id" || fail "campaign not found"
 	[ "$content_length" -gt 0 ] || fail "no image provided"
 	[ "$content_length" -le 1048576 ] || fail "image too large (max 1MB)"
+	overlay_room_for "$content_length" "$CAMPAIGN_IMG_DIR/$id.jpg" ||
+		fail "not enough storage left on this router for this image: use a smaller one or remove another campaign's image"
 	mkdir -p "$CAMPAIGN_IMG_DIR"
 	if ! head -c "$content_length" > "$CAMPAIGN_IMG_DIR/$id.jpg.tmp" || [ ! -s "$CAMPAIGN_IMG_DIR/$id.jpg.tmp" ]; then
 		rm -f "$CAMPAIGN_IMG_DIR/$id.jpg.tmp"

@@ -150,7 +150,7 @@ heartbeat_post() {
 	_hb_ss="$(shared_secret_to_report)"
 	_hb_ss_json=""
 	[ -n "$_hb_ss" ] && _hb_ss_json=",\"shared_secret\":\"$_hb_ss\""
-	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias$_hb_pw_json$_hb_ss_json}"
+	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"device_model\":\"$(chromefi_device_model)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias$_hb_pw_json$_hb_ss_json}"
 	_hb_resp="$(curl -s -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
 		-d "$_hb_body" "${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
 	_hb_code="$(printf '%s' "$_hb_resp" | tail -n 1)"

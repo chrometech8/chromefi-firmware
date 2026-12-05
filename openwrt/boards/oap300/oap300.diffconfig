@@ -1,0 +1,28 @@
+CONFIG_TARGET_rtl819x=y
+CONFIG_TARGET_rtl819x_rtl8197f=y
+CONFIG_TARGET_rtl819x_rtl8197f_DEVICE_netis_oap300=y
+# CONFIG_FEED_luci is not set
+# CONFIG_FEED_packages is not set
+# What ChromeFi's EW71 image adds to plain OpenWrt (openwrt/image/build-image.sh
+# PACKAGES: uhttpd, curl, jsonfilter, nft bridge), no LuCI.
+CONFIG_PACKAGE_uhttpd=y
+CONFIG_PACKAGE_curl=y
+CONFIG_PACKAGE_jsonfilter=y
+CONFIG_PACKAGE_kmod-nft-bridge=y
+CONFIG_PACKAGE_wifi-scripts=y
+# factory MACs from the compressed hw block
+CONFIG_PACKAGE_rtlhwset=y
+# 8 MB flash: every byte goes to ChromeFi's overlay. No package manager (the
+# code lock forbids changing a unit anyway; updates are whole images), and no
+# iwinfo (its wireless-extensions backend doesn't read this driver; ChromeFi
+# reads /proc/wlan*/sta_info instead).
+# CONFIG_PACKAGE_apk-mbedtls is not set
+# CONFIG_PACKAGE_iwinfo is not set
+# CONFIG_PACKAGE_libiwinfo is not set
+# CONFIG_PACKAGE_libiwinfo-data is not set
+# Unattended vendo: a hang becomes a panic (DTS bootargs softlockup_panic,
+# hung_task_panic) and so a reboot. KERNEL_DEBUG_KERNEL has no prompt;
+# DEBUG_GPIO (light) selects it.
+CONFIG_KERNEL_DEBUG_GPIO=y
+CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y
+CONFIG_KERNEL_DETECT_HUNG_TASK=y

@@ -5,6 +5,8 @@ openwrt/rootfs/** text eol=lf
 openwrt/devserver/** text eol=lf
 openwrt/image/** text eol=lf
 openwrt/tools/** text eol=lf
+# OpenWrt board trees (patches, DTS, Makefiles): built in WSL/Linux.
+openwrt/boards/** text eol=lf
 *.sh text eol=lf
 # ... except binary assets that happen to live under those folders.
 *.png binary

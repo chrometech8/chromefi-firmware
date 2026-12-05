@@ -1,0 +1,49 @@
+Netis OAP300: let rtl8192cd.pcie5g=0 skip the PCIe slot instead of failing it.
+
+The RX23302 driver probes two radios: the SoC's own (wlan_device[0]) and
+PCIe slot 0, RTL8812FE (wlan_device[1]). On a board with no PCIe radio the
+slot's probe fails and its unwind panics (NULL dereference in err_out_free2),
+so the board boot-loops. The glue's pcie5g=0 only made that probe fail.
+
+diff -ruN a/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/8192cd_osdep.c b/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/8192cd_osdep.c
+--- a/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/8192cd_osdep.c
++++ b/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/8192cd_osdep.c
+@@ -19891,6 +19891,17 @@
+ 		}
+ #else
+ 
++#ifdef RX23302_BUILTIN
++		{
++			extern int rx23302_pcie5g_enabled(void);
++
++			if ((((wlan_device[wlan_index].type >> TYPE_SHIFT) & TYPE_MASK) == TYPE_PCI_DIRECT) &&
++			    !rx23302_pcie5g_enabled()) {
++				printk("rtl8192cd: wlan_device[%d] is PCIe: skipped (pcie5g=0)\n", wlan_index);
++				continue;
++			}
++		}
++#endif
+ 		modlog("=>rtl8192cd_init_one [root]");
+ 		rc = rtl8192cd_init_one(NULL, NULL, &wlan_device[wlan_index], -1);
+ 		if (rc){
+diff -ruN a/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/compat_bsp_glue.c b/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/compat_bsp_glue.c
+--- a/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/compat_bsp_glue.c
++++ b/target/linux/rtl819x/files-6.18/drivers/net/wireless/rtl8192fe/compat_bsp_glue.c
+@@ -55,6 +55,17 @@
+ module_param(pcie5g, int, 0444);
+ MODULE_PARM_DESC(pcie5g, "1 = bring up PCIe0 + RTL8812FE (5 GHz), 0 = do not touch PCIe");
+ 
++/*
++ * Netis OAP300: same RTL8197F-VG SoC (radio on the 8197G HAL) with no PCIe
++ * radio. Failing the PCIe probe is not enough: its unwind (err_out_free2,
++ * HalDisAssociateNic) dereferences NULL and panics. The probe loop asks here
++ * first and never starts a PCIe slot with pcie5g=0.
++ */
++int rx23302_pcie5g_enabled(void)
++{
++	return pcie5g;
++}
++
+ #define RX_REG32(a)		(*(volatile unsigned int *)(a))
+ #define RX_SYS_CLK_MANAGE	0xB8000010
+ #define RX_SYS_ENABLE		0xB8000050	/* бит 1 = PERST# карты */

@@ -59,13 +59,7 @@ device_status_json() {
 	_ds_storage_total="${1:-0}"
 	_ds_storage_used="${2:-0}"
 
-	_ds_wifi=0
-	for _ds_d in /sys/class/net/*/phy80211; do
-		[ -e "$_ds_d" ] || continue
-		_ds_ifc="${_ds_d%/phy80211}"
-		_ds_n="$(iw dev "${_ds_ifc##*/}" station dump 2>/dev/null | grep -c '^Station')"
-		_ds_wifi=$(( _ds_wifi + ${_ds_n:-0} ))
-	done
+	_ds_wifi="$(wifi_client_total)"
 
 	_ds_sessions=0
 	for _ds_f in "$SESSIONS_DIR"/*; do

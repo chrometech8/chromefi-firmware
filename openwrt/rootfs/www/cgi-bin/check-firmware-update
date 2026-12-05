@@ -20,7 +20,7 @@ if ! wan_is_up; then
 	exit 0
 fi
 
-resp="$(curl -s -m 10 "${FIRMWARE_UPDATE_CHECK_URL}?device_model=comfast_ew71" 2>/dev/null)"
+resp="$(curl -s -m 10 "${FIRMWARE_UPDATE_CHECK_URL}?device_model=$(chromefi_device_model)" 2>/dev/null)"
 if [ -z "$resp" ]; then
 	printf '{"status":"error","message":"could not reach ChromeFi Manager","currentVersion":"%s"}\n' "$current_version"
 	exit 0

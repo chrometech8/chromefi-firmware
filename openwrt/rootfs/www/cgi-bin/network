@@ -400,7 +400,7 @@ for p in /sys/class/net/*; do
 	if [ "$n" = "$w_phys" ] || [ "$n" = "$w_base" ]; then kind=wan
 	elif [ "$n" = "$w_dev" ]; then kind=wanlink
 	elif [ "$n" = "$LAN_IFACE" ]; then kind=bridge
-	elif [ -e "$p/phy80211" ]; then kind=wifi
+	elif [ -e "$p/phy80211" ] || [ -d "$p/wireless" ]; then kind=wifi
 	elif [ "$master" = "$LAN_IFACE" ]; then kind=lan
 	fi
 	ssid="$(echo "$ssids" | awk -v n="$n" '$1 == n { sub(/^[^ ]* /, ""); print; exit }' | json_text)"

@@ -46,15 +46,7 @@ flash_total_mb="${2:-0}"
 read -r cpu_load _ < /proc/loadavg
 [ -z "$cpu_load" ] && cpu_load="0.00"
 
-# WiFi interfaces from /sys ("iw dev" alone takes ~220 ms here), then one
-# station dump each.
-wifi_clients=0
-for d in /sys/class/net/*/phy80211; do
-	[ -e "$d" ] || continue
-	ifc="${d%/phy80211}"
-	n="$(iw dev "${ifc##*/}" station dump 2>/dev/null | grep -c '^Station')"
-	wifi_clients=$(( wifi_clients + n ))
-done
+wifi_clients="$(wifi_client_total)"
 
 wan_up="false"
 wan_is_up && wan_up="true"

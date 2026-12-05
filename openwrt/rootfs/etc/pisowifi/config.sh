@@ -132,6 +132,20 @@ COIN_SEQ_FILE="$STATE_DIR/coin_seq"
 
 # Earnings/vouchers - persistent (part of the overlay), survives reboot.
 DATA_DIR="/etc/pisowifi/data"
+# The overlay is small on the Netis OAP300 (8 MB flash: about 560 KiB in
+# all, against several MB on the EW-71), so an image upload must leave
+# this much free for settings, earnings and records.
+OVERLAY_RESERVE_KB=128
+# overlay_room_for <bytes> [file it replaces]: 0 when writing that many
+# bytes still leaves OVERLAY_RESERVE_KB free on /overlay. Never refuses
+# when df can't tell (no overlay mounted).
+overlay_room_for() {
+	_or_free=$(df -k /overlay 2>/dev/null | awk 'NR == 2 { print $4 }')
+	case "$_or_free" in ''|*[!0-9]*) return 0 ;; esac
+	_or_old=0
+	[ -n "$2" ] && [ -f "$2" ] && _or_old=$(wc -c < "$2")
+	[ $(( _or_free + (_or_old - $1) / 1024 )) -ge "$OVERLAY_RESERVE_KB" ]
+}
 # The admin page password, after a change there, until heartbeat.sh has
 # handed it to ChromeFi Manager (which keeps a copy for an owner who
 # forgets it); root-only, deleted once the Manager confirms.
@@ -890,16 +904,60 @@ vip_sweep() {
 	done
 }
 
-# 0/1: is any WiFi access point up? Reads /sys (no helper program): "iw
-# dev" takes ~220 ms on this CPU, a big share of a dashboard refresh.
-wifi_ap_up() {
-	for _wa in /sys/class/net/*/phy80211; do
-		[ -e "$_wa" ] || continue
-		_wa_st=""
-		read -r _wa_st < "${_wa%/phy80211}/operstate" 2>/dev/null
-		case "$_wa_st" in up | unknown) echo 1; return ;; esac
+# ChromeFi Manager's name for this board (downloads device_model): picks
+# this board's firmware updates and stock image, and is reported in the
+# heartbeat. Anything unrecognised is the EW71, as before boards existed.
+chromefi_device_model() {
+	_dm_board=""
+	read -r _dm_board < /tmp/sysinfo/board_name 2>/dev/null
+	case "$_dm_board" in
+		netis,oap300) echo netis_oap300 ;;
+		*) echo comfast_ew71 ;;
+	esac
+}
+
+# WiFi interfaces that are up, one name per line, from /sys (no helper
+# program: "iw dev" takes ~220 ms on this CPU, a big share of a dashboard
+# refresh). cfg80211 drivers (EW71, ath9k) have phy80211; Realtek's
+# rtl8192cd (OAP300) has only wireless extensions, the "wireless"
+# directory. Down ones are skipped: rtl8192cd keeps its spare interfaces
+# (wlan0-va1, wlan0-vxd) around, down.
+wifi_ifaces_up() {
+	for _wi in /sys/class/net/*; do
+		[ -e "$_wi/phy80211" ] || [ -d "$_wi/wireless" ] || continue
+		_wi_st=""
+		read -r _wi_st < "$_wi/operstate" 2>/dev/null
+		case "$_wi_st" in up | unknown) echo "${_wi##*/}" ;; esac
 	done
-	echo 0
+}
+
+# Clients associated to one WiFi interface: "iw station dump" for
+# cfg80211, the driver's own table for rtl8192cd ("-- STA info table --
+# (active: N)" on its first line).
+wifi_station_count() {
+	if [ -e "/sys/class/net/$1/phy80211" ]; then
+		iw dev "$1" station dump 2>/dev/null | grep -c '^Station'
+	elif [ -r "/proc/$1/sta_info" ]; then
+		sed -n '1s/.*(active: \([0-9]*\)).*/\1/p' "/proc/$1/sta_info"
+	else
+		echo 0
+	fi
+}
+
+# Clients on all WiFi interfaces that are up.
+wifi_client_total() {
+	_wct=0
+	for _wct_i in $(wifi_ifaces_up); do
+		_wct_n="$(wifi_station_count "$_wct_i")"
+		case "$_wct_n" in '' | *[!0-9]*) _wct_n=0 ;; esac
+		_wct=$(( _wct + _wct_n ))
+	done
+	echo "$_wct"
+}
+
+# 0/1: is any WiFi access point up?
+wifi_ap_up() {
+	[ -n "$(wifi_ifaces_up)" ] && echo 1 || echo 0
 }
 
 # A paused session is forfeited (simply dropped, nothing left to resume)

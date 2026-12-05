@@ -30,7 +30,7 @@ fw_update_download() {
 		return 1
 	fi
 
-	_fw_resp="$(curl -s -m 10 "${FIRMWARE_UPDATE_CHECK_URL}?device_model=comfast_ew71" 2>/dev/null)"
+	_fw_resp="$(curl -s -m 10 "${FIRMWARE_UPDATE_CHECK_URL}?device_model=$(chromefi_device_model)" 2>/dev/null)"
 	if [ -z "$_fw_resp" ]; then
 		FW_UPDATE_ERROR="could not reach ChromeFi Manager"
 		return 1

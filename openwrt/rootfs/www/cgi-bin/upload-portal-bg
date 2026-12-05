@@ -22,6 +22,8 @@ case "$content_length" in ''|*[!0-9]*) content_length=0 ;; esac
 MAX_BODY_BYTES=2097152
 [ "$content_length" -le 0 ] && fail "no image provided"
 [ "$content_length" -gt "$MAX_BODY_BYTES" ] && fail "image too large (max 2MB)"
+overlay_room_for "$content_length" "$PORTAL_BG_FILE" ||
+	fail "not enough storage left on this router for this image: use a smaller one"
 
 mkdir -p "$DATA_DIR"
 if ! head -c "$content_length" > "$PORTAL_BG_FILE.tmp" || [ ! -s "$PORTAL_BG_FILE.tmp" ]; then

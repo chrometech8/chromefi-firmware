@@ -1,0 +1,263 @@
+From: chromefi netis-oap300
+Subject: [PATCH] net: rtl819x: internal-PHY boards (Netis OAP300)
+
+Device tree realtek,internal-phys selects a mode for boards whose jacks are
+PHYs of the SoC switch (no external switch on port 0): router mode from
+probe, RX VID by source port realtek,wan-port, TX port mask from the VID
+and realtek,lan-port-mask, LAN and WAN in their own switch VLANs, switch
+registers as the running stock OAP300 firmware has them, no CPU tag.
+Without the property nothing changes.
+
+---
+--- a/drivers/net/ethernet/rtl819x_eth.c
++++ b/drivers/net/ethernet/rtl819x_eth.c
+@@ -58,6 +58,18 @@
+ #define RTL_WAN_GNEZDO		0	/* порт 8367 синего гнезда WAN */
+ static void rtl819x_fdb_learn(const u8 *mac, unsigned int port);
+ 
++/*
++ * Boards whose jacks are PHYs of the SoC's own switch, with no external
++ * switch on port 0 (device tree "realtek,internal-phys", e.g. Netis OAP300).
++ * There router mode is the only mode, set at probe: RX VID from the source
++ * port (realtek,wan-port -> VLAN 8, others -> VLAN 9), TX port mask from the
++ * VID, LAN and WAN in their own switch VLANs, and no CPU tag (MACCR1 and
++ * P0GMIICR stay as the stock firmware has them). See rtl819x_intphy_setup().
++ * Without the property everything below behaves as before (RX23302).
++ */
++static bool rtl819x_intphy;
++static u32 rtl819x_wan_port = RTL_WAN_GNEZDO;
++
+ /**
+  * struct rtl819x_ring - кольцо дескрипторов с сопутствующими буферами
+  * @desc:	дескрипторы, видимые железу
+@@ -677,7 +689,7 @@
+ 			unsigned int spa = (le32_to_cpu(desc->opts4) >> 13) & 7;
+ 
+ 			__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q),
+-					       spa == RTL_WAN_GNEZDO ?
++					       spa == rtl819x_wan_port ?
+ 					       RTL_WAN_VID : RTL_NASH_VID);
+ 		}
+ 		dev->stats.rx_packets++;
+@@ -960,6 +972,9 @@
+ /* куда слать в режиме роутера: внутр. порты 8197F = гнёзда 8367 */
+ #define RTL_ROUTER_WAN_DP	0x01	/* гнездо 0 */
+ #define RTL_ROUTER_LAN_DP	0x18	/* гнёзда 3 и 4 (LAN1, LAN2) */
++/* internal-PHY boards: BIT(realtek,wan-port) and realtek,lan-port-mask */
++static u32 rtl819x_wan_dp = RTL_ROUTER_WAN_DP;
++static u32 rtl819x_lan_dp = RTL_ROUTER_LAN_DP;
+ 
+ /*
+  * В каком гнезде LAN живёт MAC: учим по приёму (spa из дескриптора), чтобы
+@@ -987,7 +1002,7 @@
+ {
+ 	struct rtl819x_fdb *e = &rtl819x_fdb[rtl819x_fdb_hash(mac)];
+ 
+-	if (is_multicast_ether_addr(mac) || port == RTL_WAN_GNEZDO || port > 4)
++	if (is_multicast_ether_addr(mac) || port == rtl819x_wan_port || port > 4)
+ 		return;
+ 	if (e->port == port && ether_addr_equal(e->mac, mac))
+ 		return;
+@@ -1022,7 +1037,7 @@
+ 
+ 	if (vid == RTL_WAN_VID) {
+ 		rtl819x_tx_wan++;
+-		return READ_ONCE(rtl819x_router) ? RTL_ROUTER_WAN_DP :
++		return READ_ONCE(rtl819x_router) ? rtl819x_wan_dp :
+ 		       READ_ONCE(rtl819x_gnezda_wan);
+ 	}
+ 	if (vid)
+@@ -1032,7 +1047,7 @@
+ 	if (!READ_ONCE(rtl819x_router))
+ 		return READ_ONCE(rtl819x_gnezda_lan);
+ 	/* адрес получателя — первые 6 байт кадра (метки в данных уже нет) */
+-	return rtl819x_fdb_dp(skb->data, RTL_ROUTER_LAN_DP);
++	return rtl819x_fdb_dp(skb->data, rtl819x_lan_dp);
+ }
+ 
+ static int rtl819x_gnezda_pokaz(struct seq_file *m, void *v)
+@@ -1358,6 +1373,15 @@
+ 	int ret;
+ 
+ 	/*
++	 * Internal-PHY board: router mode was set up at ifup and is the only
++	 * mode. The writes below (VLAN 9 without port 0, PVID 0 = 8, CPU tag,
++	 * MACCR1) are for the RX23302's external switch and would cut the LAN
++	 * jack off here.
++	 */
++	if (rtl819x_intphy)
++		return;
++
++	/*
+ 	 * MAC самого роутера -> только процессор, в обеих группах (FID 0 = LAN,
+ 	 * FID 1 = WAN). Без этой строки в router mode кадр «роутеру» для свитча
+ 	 * — неизвестный адрес, и он разливает его по группе: снимок HSA
+@@ -1399,7 +1423,8 @@
+ 
+ bool rtl819x_router_mode(void)
+ {
+-	return READ_ONCE(rtl819x_router);
++	/* hardware NAT is not verified on internal-PHY boards: keep it off */
++	return READ_ONCE(rtl819x_router) && !rtl819x_intphy;
+ }
+ 
+ /* маска гнезда, в котором живёт MAC клиента (по таблице, выученной на RX);
+@@ -1409,7 +1434,7 @@
+ 	struct rtl819x_fdb *e = &rtl819x_fdb[rtl819x_fdb_hash(mac)];
+ 	unsigned int port = READ_ONCE(e->port);
+ 
+-	if (port && port != RTL_WAN_GNEZDO && port <= 4 &&
++	if (port && port != rtl819x_wan_port && port <= 4 &&
+ 	    ether_addr_equal(e->mac, mac))
+ 		return BIT(port);
+ 	return 0;
+@@ -1446,6 +1471,8 @@
+ 		return -EFAULT;
+ 	if (c != '0' && c != '1')
+ 		return -EINVAL;
++	if (rtl819x_intphy && c == '0')
++		return -EPERM;
+ 	rtl819x_router_set(c == '1');
+ 	return dlina;
+ }
+@@ -1609,11 +1636,103 @@
+ 	.proc_write   = rtl819x_hs_zapis,
+ };
+ 
++static void rtl819x_swreg_dump(void)
++{
++	unsigned int a;
++
++	for (a = 0xBB804000; a < 0xBB804F00; a += 32)
++		pr_info("SWREG %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++			a,
++			rtl_sw_r(a +  0), rtl_sw_r(a +  4),
++			rtl_sw_r(a +  8), rtl_sw_r(a + 12),
++			rtl_sw_r(a + 16), rtl_sw_r(a + 20),
++			rtl_sw_r(a + 24), rtl_sw_r(a + 28));
++}
++
++/*
++ * Switch set-up for internal-PHY boards (Netis OAP300: LAN jack = port 0,
++ * WAN/PoE jack = port 4, ports 1-3 not wired, CPU = port 8).
++ *
++ * The values are the running stock firmware's (V4.0.1.6712, Linux 3.10,
++ * LAN and WAN up), read from 0xBB804000-0xBB804EFC on 2026-12-05
++ * (netis-oap300/board/stock-switch-regs-V4.0.1.6712.txt), for the same
++ * registers the RX23302 path below writes. Two of them differ on purpose:
++ * P0GMIICR gets the stock value, without the RX23302's CPU-tag bits 25/26,
++ * and MACCR1 router mode (bit 0) stays off as on stock. Both are for an
++ * external switch behind port 0; here port 0 is the LAN jack's own PHY.
++ *
++ * VLANs: stock keeps both in FID 0 and VLAN 9 on ports 0-3. Here VLAN 9 is
++ * the LAN mask + CPU, VLAN 8 the WAN port + CPU in FID 1 (as the RX23302),
++ * so a MAC seen on WAN is never looked up for LAN when both are bridged.
++ * Both untagged on the jacks: the tag never goes on the wire.
++ */
++static void rtl819x_intphy_setup(void)
++{
++	u32 lan = rtl819x_lan_dp | BIT(8), wan = rtl819x_wan_dp | BIT(8);
++	unsigned int port;
++	int ret;
++
++	pr_info("rtl819x-sw: internal PHYs, WAN port %u, LAN mask %02x\n",
++		rtl819x_wan_port, rtl819x_lan_dp);
++
++	rtl_sw_w(0xBB804058, rtl_sw_r(0xBB804058) & ~1u);
++	rtl_sw_w(0xBB80414C, 0x00037D00);
++	rtl_sw_w(0xBB804004, 0x031E0000);
++	rtl_sw_w(0xBB804100, 0x00000000);
++	rtl_sw_w(0xBB804204, 0x00000001);
++	rtl_sw_w(0xBB804234, 0x03007F08);
++	rtl_sw_w(0xBB804300, 0x00200000);
++	rtl_sw_w(0xBB804428, 0x00000409);
++	rtl_sw_w(0xBB804754, 0x00000000);
++
++	rtl_sw_w(RTL_PCRP(0), 0x40BF0039);
++	rtl_sw_w(RTL_PCRP(1), 0x44FF0039);
++	rtl_sw_w(RTL_PCRP(2), 0x48FF0039);
++	rtl_sw_w(RTL_PCRP(3), 0x4CFF0039);
++	rtl_sw_w(RTL_PCRP(4), 0x50FF0039);
++	rtl_sw_w(RTL_PCRP(6), 0x187F0038);
++	rtl_sw_w(RTL_PCRP(7), 0x1C7F0038);
++	rtl_sw_w(RTL_PCRP(8), 0x20FF0039);
++
++	ret = rtl819x_intsw_zapis_vlan(RTL_NASH_VID, lan, lan, 0);
++	ret |= rtl819x_intsw_zapis_vlan(RTL_WAN_VID, wan, wan, 1);
++	pr_info("rtl819x-sw: VLAN %u = %03x (FID 0), VLAN %u = %03x (FID 1): %d\n",
++		RTL_NASH_VID, lan, RTL_WAN_VID, wan, ret);
++
++	for (port = 0; port <= 4; port++)
++		rtl819x_intsw_pvid(port, port == rtl819x_wan_port ?
++					 RTL_WAN_VID : RTL_NASH_VID);
++	rtl819x_intsw_pvid(8, RTL_NASH_VID);
++
++	/* own MAC -> CPU only, in both FIDs (as rtl819x_router_set) */
++	if (rtl819x_dev) {
++		ret = rtl819x_intsw_zapis_l2(rtl819x_dev->dev_addr, 0, true);
++		ret |= rtl819x_intsw_zapis_l2(rtl819x_dev->dev_addr, 1, true);
++		pr_info("rtl819x-sw: L2 %pM -> CPU (fid 0, 1): %d\n",
++			rtl819x_dev->dev_addr, ret);
++	}
++
++	/* last, as on the RX23302 path (table work resets it) */
++	rtl_sw_w(0xBB804008, 0x00000400);
++
++	WRITE_ONCE(rtl819x_router, true);
++	pr_info("rtl819x-sw: PVCR0=%08x PVCR2=%08x PVCR4=%08x PSRP0=%08x PSRP4=%08x\n",
++		rtl_sw_r(RTL_PVCR(0)), rtl_sw_r(RTL_PVCR(2)),
++		rtl_sw_r(RTL_PVCR(4)), rtl_sw_r(RTL_PSRP(0)),
++		rtl_sw_r(RTL_PSRP(4)));
++	rtl819x_swreg_dump();
++}
++
+ static void rtl819x_intsw_nastroit(void)
+ {
+ 	unsigned int port;
+ 	int ret;
+ 
++	if (rtl819x_intphy) {
++		rtl819x_intphy_setup();
++		return;
++	}
++
+ 	pr_info("rtl819x-sw: before PCRP0=%08x PCRP1=%08x PCRP3=%08x\n",
+ 		rtl_sw_r(RTL_PCRP(0)), rtl_sw_r(RTL_PCRP(1)),
+ 		rtl_sw_r(RTL_PCRP(3)));
+@@ -2027,6 +2146,12 @@
+ 
+ 	eth_hw_addr_set(dev, addr->sa_data);
+ 
++	/* internal-PHY board: the new address goes to the CPU too */
++	if (rtl819x_intphy && netif_running(dev)) {
++		rtl819x_intsw_zapis_l2(dev->dev_addr, 0, true);
++		rtl819x_intsw_zapis_l2(dev->dev_addr, 1, true);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -2223,6 +2348,23 @@
+ 	if (eth->irq < 0)
+ 		return eth->irq;
+ 
++	if (of_property_read_bool(np, "realtek,internal-phys")) {
++		u32 v;
++
++		rtl819x_intphy = true;
++		if (!of_property_read_u32(np, "realtek,wan-port", &v) && v <= 4)
++			rtl819x_wan_port = v;
++		rtl819x_wan_dp = BIT(rtl819x_wan_port);
++		if (!of_property_read_u32(np, "realtek,lan-port-mask", &v) &&
++		    v && !(v & ~0x1Fu) && !(v & rtl819x_wan_dp))
++			rtl819x_lan_dp = v;
++		else
++			rtl819x_lan_dp = 0x1F & ~rtl819x_wan_dp;
++		dev_info(&pdev->dev,
++			 "internal PHYs: WAN port %u, LAN ports %02x, router mode\n",
++			 rtl819x_wan_port, rtl819x_lan_dp);
++	}
++
+ 	/*
+ 	 * MAC-адрес: заводская запись из флеша (nvmem "mac-address", hwconfig
+ 	 * boot 0x20007), иначе из device tree, иначе случайный. Заводскую

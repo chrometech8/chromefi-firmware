@@ -1,0 +1,246 @@
+Netis OAP300 additions to the RX23302 base-files (applied by build.sh after the
+RX23302 overlay, at the OpenWrt root with -p1). Every change is a board_name
+case; electra,rx23302 behaves as before.
+
+diff -ruN a/target/linux/rtl819x/base-files/etc/board.d/02_network b/target/linux/rtl819x/base-files/etc/board.d/02_network
+--- a/target/linux/rtl819x/base-files/etc/board.d/02_network
++++ b/target/linux/rtl819x/base-files/etc/board.d/02_network
+@@ -19,9 +19,26 @@
+ # Ports of the external RTL8367D switch (swconfig switch0): 0 = blue WAN,
+ # 3 = LAN1, 4 = LAN2, 7 = CPU (tagged). VLANs become 9 (LAN) and 8 (WAN)
+ # on first boot, see uci-defaults/06_switch_vlan_ids.
+-ucidef_add_switch "switch0" \
+-	"3:lan:1" "4:lan:2" "0:wan" "7t@eth0"
+-ucidef_set_interface "lan" protocol "static" ipaddr "192.168.0.1" netmask "255.255.255.0"
++case "$(board_name)" in
++netis,oap300)
++	# Netis OAP300: no external switch. LAN jack = SoC switch port 0, WAN/PoE
++	# jack = port 4; the Ethernet driver keeps them in switch VLANs 9 and 8
++	# and hands them to eth0.9 / eth0.8 (realtek,internal-phys in the DTS).
++	# LAN 192.168.2.1 as on stock. MACs are the unit's own, from the
++	# compressed factory block (rtlhwset): LAN ..:59, WAN ..:5a on stock.
++	ucidef_set_interfaces_lan_wan "eth0.9" "eth0.8"
++	ucidef_set_interface "lan" protocol "static" ipaddr "192.168.2.1" netmask "255.255.255.0"
++	lan_mac="$(rtlhwset lan_mac 2>/dev/null)"
++	wan_mac="$(rtlhwset wan_mac 2>/dev/null)"
++	[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
++	[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
++	;;
++*)
++	ucidef_add_switch "switch0" \
++		"3:lan:1" "4:lan:2" "0:wan" "7t@eth0"
++	ucidef_set_interface "lan" protocol "static" ipaddr "192.168.0.1" netmask "255.255.255.0"
++	;;
++esac
+ 
+ board_config_flush
+ 
+diff -ruN a/target/linux/rtl819x/base-files/etc/init.d/rx23302-led b/target/linux/rtl819x/base-files/etc/init.d/rx23302-led
+--- a/target/linux/rtl819x/base-files/etc/init.d/rx23302-led
++++ b/target/linux/rtl819x/base-files/etc/init.d/rx23302-led
+@@ -12,6 +12,8 @@
+ 
+ start() {
+ 	local v
++	. /lib/functions.sh
++	[ "$(board_name)" = "electra,rx23302" ] || return 0
+ 	v=$(devmem 0xB8000844 2>/dev/null)
+ 	[ -n "$v" ] && devmem 0xB8000844 32 "$(printf '0x%08x' $(( v | 0x10000000 )))"
+ }
+diff -ruN a/target/linux/rtl819x/base-files/etc/uci-defaults/99-rx23302-leds b/target/linux/rtl819x/base-files/etc/uci-defaults/99-rx23302-leds
+--- a/target/linux/rtl819x/base-files/etc/uci-defaults/99-rx23302-leds
++++ b/target/linux/rtl819x/base-files/etc/uci-defaults/99-rx23302-leds
+@@ -6,6 +6,9 @@
+ #               traffic (same behaviour as the port LEDs and the 5G LED).
+ # The 5G LED is driven by the RTL8812F hardware LED engine (reg 0x62), not by
+ # gpio-leds, so it is not listed here and needs no user configuration.
++. /lib/functions.sh
++[ "$(board_name)" = "electra,rx23302" ] || exit 0
++
+ uci -q batch <<'EOF'
+ set system.status_led=led
+ set system.status_led.name='Status'
+diff -ruN a/target/linux/rtl819x/base-files/lib/netifd/wireless/rtl8192cd.sh b/target/linux/rtl819x/base-files/lib/netifd/wireless/rtl8192cd.sh
+--- a/target/linux/rtl819x/base-files/lib/netifd/wireless/rtl8192cd.sh
++++ b/target/linux/rtl819x/base-files/lib/netifd/wireless/rtl8192cd.sh
+@@ -161,6 +161,11 @@
+ 	esac
+ 	mtd=$(grep -m1 '"boot"' /proc/mtd | cut -d: -f1)
+ 	[ -n "$mtd" ] || return 1
++	# Netis OAP300: the block is compressed ("COMPHS"); rtlhwset decodes it.
++	if [ "$(dd if="/dev/$mtd" bs=1 skip=$((0x20000)) count=6 2>/dev/null)" = "COMPHS" ]; then
++		command -v rtlhwset >/dev/null && rtlhwset "${ifname}_mac"
++		return
++	fi
+ 	[ "$(dd if="/dev/$mtd" bs=1 skip=$((0x20000)) count=4 2>/dev/null)" = "H601" ] || return 1
+ 	dd if="/dev/$mtd" bs=1 skip="$off" count=6 2>/dev/null |
+ 		hexdump -v -e '5/1 "%02x:" 1/1 "%02x"'
+diff -ruN a/target/linux/rtl819x/base-files/lib/upgrade/platform.sh b/target/linux/rtl819x/base-files/lib/upgrade/platform.sh
+--- a/target/linux/rtl819x/base-files/lib/upgrade/platform.sh
++++ b/target/linux/rtl819x/base-files/lib/upgrade/platform.sh
+@@ -26,6 +26,29 @@
+ 
+ RX23302_KERNEL_SIZE=$((0x2d0000))
+ RX23302_ROOTFS_SIZE=$((0x300000))
++RX23302_MAGIC=4b453332		# "KE32"
++RX23302_BURN=00030000
++OAP300=0
++
++# Netis OAP300: same image layout and write order, other numbers: header
++# "cr6c" with flash address 0x35000, as the stock bootloader expects; DTS
++# partitions kernel 0x35000+0x2bb000, rootfs 0x2f0000+0x4a8000. Unlike the
++# RX23302, rootfs_data is not a partition of its own: the kernel splits it
++# off right after the squashfs (CONFIG_MTD_SPLIT_SQUASHFS_ROOT), so it moves
++# with every release and is written in the same pass as the rootfs, where
++# the NEW image ends (platform_do_upgrade).
++# There is no second bank: if an upgrade is cut off, the bootloader finds no
++# kernel and the way back is its recovery page (hold Reset at power-on,
++# http://192.168.1.6, upload *-recovery.bin).
++case "$(board_name)" in
++netis,oap300)
++	RX23302_KERNEL_SIZE=$((0x2bb000))
++	RX23302_ROOTFS_SIZE=$((0x4a8000))
++	RX23302_MAGIC=63723663	# "cr6c"
++	RX23302_BURN=00035000
++	OAP300=1
++	;;
++esac
+ 
+ # Размер образа без хвоста метаданных fwtool.
+ rx23302_image_size() {
+@@ -39,16 +62,16 @@
+ 	[ "$#" -gt 1 ] && return 1
+ 
+ 	magic=$(get_magic_long "$img")
+-	[ "$magic" = "4b453332" ] || {
+-		v "Not an RX23302 image: no KE32 kernel header (got $magic)."
+-		v "Use openwrt-*-electra_rx23302-squashfs-sysupgrade.bin."
++	[ "$magic" = "$RX23302_MAGIC" ] || {
++		v "Not an image for this board: kernel header $magic, expected $RX23302_MAGIC."
++		v "Use the openwrt-*-squashfs-sysupgrade.bin built for $(board_name)."
+ 		return 1
+ 	}
+ 
+-	# Адрес записи ядра из заголовка KE32 (байты 8..11) - только 0x30000.
++	# Адрес записи ядра из заголовка (байты 8..11): RX23302 0x30000, OAP300 0x35000.
+ 	burn=$(dd if="$img" bs=1 skip=8 count=4 2>/dev/null | hexdump -v -n 4 -e '1/1 "%02x"')
+-	[ "$burn" = "00030000" ] || {
+-		v "Kernel burn address $burn is not 00030000 - wrong image."
++	[ "$burn" = "$RX23302_BURN" ] || {
++		v "Kernel burn address $burn is not $RX23302_BURN - wrong image."
+ 		return 1
+ 	}
+ 
+@@ -57,7 +80,7 @@
+ 	case "$sq" in
+ 	68737173|73717368) ;;
+ 	*)
+-		v "No squashfs at offset 0x2d0000 (got $sq) - this is not a full image."
++		v "No squashfs after the kernel partition (got $sq) - this is not a full image."
+ 		return 1
+ 		;;
+ 	esac
+@@ -82,17 +105,33 @@
+ 	sync
+ 	echo 3 > /proc/sys/vm/drop_caches
+ 
+-	v "Invalidating kernel (interrupted upgrade -> bootloader restores stock)..."
++	v "Invalidating kernel first (an interrupted upgrade never boots a mismatched pair)..."
+ 	mtd erase kernel || exit 1
+ 
+-	# Настройки: rootfs_data - отдельный раздел, mtd write его не трогает.
+-	# Стираем всегда и до записи ядра, иначе старый overlay перекроет
+-	# новую систему.
+-	v "Erasing rootfs_data..."
+-	mtd erase rootfs_data || exit 1
+-
+-	v "Writing rootfs..."
+-	dd if="$img" bs=4096 skip=$kblocks 2>/dev/null | mtd write - rootfs || exit 1
++	if [ "$OAP300" = 1 ]; then
++		# The new squashfs ends on a 4K boundary (scripts/oap300-image.py);
++		# the kernel will put rootfs_data right there. The end-of-filesystem
++		# marker goes there in the same write: mtd -j replaces it with the
++		# saved settings (sysupgrade.tgz); without settings, the first boot
++		# formats a clean overlay from it (mount_root, jffs2 eofdetect).
++		v "Writing rootfs${UPGRADE_BACKUP:+ and saved settings}..."
++		if [ -n "$UPGRADE_BACKUP" ] && [ -f "$UPGRADE_BACKUP" ]; then
++			{ dd if="$img" bs=4096 skip=$kblocks 2>/dev/null; printf '\336\255\300\336'; } | \
++				mtd -j "$UPGRADE_BACKUP" write - rootfs || exit 1
++		else
++			{ dd if="$img" bs=4096 skip=$kblocks 2>/dev/null; printf '\336\255\300\336'; } | \
++				mtd write - rootfs || exit 1
++		fi
++	else
++		# Настройки: rootfs_data - отдельный раздел, mtd write его не трогает.
++		# Стираем всегда и до записи ядра, иначе старый overlay перекроет
++		# новую систему.
++		v "Erasing rootfs_data..."
++		mtd erase rootfs_data || exit 1
++
++		v "Writing rootfs..."
++		dd if="$img" bs=4096 skip=$kblocks 2>/dev/null | mtd write - rootfs || exit 1
++	fi
+ 
+ 	v "Writing kernel..."
+ 	dd if="$img" bs=4096 count=$kblocks 2>/dev/null | mtd write - kernel || exit 1
+@@ -100,7 +139,9 @@
+ 
+ # Сохранённые настройки кладём в чистый rootfs_data файлом sysupgrade.tgz;
+ # mount_root перенесёт его в overlay, а preinit распакует при загрузке.
++# (OAP300: already written by platform_do_upgrade, after the new rootfs.)
+ platform_copy_config() {
++	[ "$OAP300" = 1 ] && return 0
+ 	v "Saving config to rootfs_data..."
+ 	mtd jffs2write "$UPGRADE_BACKUP" rootfs_data
+ }
+diff -ruN a/target/linux/rtl819x/base-files/lib/wifi/rtl8192cd.sh b/target/linux/rtl819x/base-files/lib/wifi/rtl8192cd.sh
+--- a/target/linux/rtl819x/base-files/lib/wifi/rtl8192cd.sh
++++ b/target/linux/rtl819x/base-files/lib/wifi/rtl8192cd.sh
+@@ -31,7 +31,14 @@
+ }
+ 
+ detect_rtl8192cd() {
+-	local dev devidx known channel htmode band ssid
++	local dev devidx known channel htmode band ssid prefix=RX23302 country=RU
++	local encryption=psk2+ccmp key=1234567890 iface_disabled=0
++
++	# Netis OAP300 (ChromeFi): as OpenWrt's own default (mac80211.uc), an open
++	# "OpenWrt" network that starts disabled; ChromeFi adds its own networks.
++	case "$(board_name)" in
++	netis,oap300) prefix=OpenWrt; country=PH; encryption=none; key=; iface_disabled=1 ;;
++	esac
+ 
+ 	config_load wireless
+ 	for dev in $(rtl8192cd_radios); do
+@@ -41,9 +48,9 @@
+ 
+ 		devidx="${dev#wlan}"
+ 		if rtl8192cd_is_5g "$dev"; then
+-			band=5g; channel=36; htmode=VHT80; ssid=RX23302-5G
++			band=5g; channel=36; htmode=VHT80; ssid=${prefix}-5G
+ 		else
+-			band=2g; channel=1; htmode=HT20; ssid=RX23302
++			band=2g; channel=1; htmode=HT20; ssid=${prefix}
+ 		fi
+ 
+ 		uci -q batch <<-EOF
+@@ -53,15 +60,16 @@
+ 			set wireless.radio${devidx}.band=${band}
+ 			set wireless.radio${devidx}.channel=${channel}
+ 			set wireless.radio${devidx}.htmode=${htmode}
+-			set wireless.radio${devidx}.country=RU
++			set wireless.radio${devidx}.country=${country}
+ 			set wireless.radio${devidx}.disabled=0
+ 			set wireless.default_radio${devidx}=wifi-iface
+ 			set wireless.default_radio${devidx}.device=radio${devidx}
+ 			set wireless.default_radio${devidx}.network=lan
+ 			set wireless.default_radio${devidx}.mode=ap
+ 			set wireless.default_radio${devidx}.ssid=${ssid}
+-			set wireless.default_radio${devidx}.encryption=psk2+ccmp
+-			set wireless.default_radio${devidx}.key=1234567890
++			set wireless.default_radio${devidx}.encryption=${encryption}
++			set wireless.default_radio${devidx}.key=${key}
++			set wireless.default_radio${devidx}.disabled=${iface_disabled}
+ EOF
+ 		uci -q commit wireless
+ 	done

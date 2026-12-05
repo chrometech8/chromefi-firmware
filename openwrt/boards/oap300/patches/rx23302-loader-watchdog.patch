@@ -1,0 +1,23 @@
+Netis OAP300: stop the SoC watchdog in the LZMA loader (build.sh, -p1 at the OpenWrt
+root). Only for CONFIG_BOARD_NETIS_OAP300; other boards build the same loader as before.
+
+diff -ruN a/target/linux/rtl819x/image/lzma-loader/src/board.c b/target/linux/rtl819x/image/lzma-loader/src/board.c
+--- a/target/linux/rtl819x/image/lzma-loader/src/board.c
++++ b/target/linux/rtl819x/image/lzma-loader/src/board.c
+@@ -43,5 +43,15 @@
+ 
+ void board_init(void)
+ {
+-
++#ifdef CONFIG_BOARD_NETIS_OAP300
++	/*
++	 * Netis OAP300: the stock bootloader jumps here with the SoC watchdog
++	 * (WDTCNR 0xB800311C) still running; stock Linux feeds it from its
++	 * timer path, this kernel doesn't, so the board reset ~3-4 s after
++	 * every jump (2026-12-05: reboot loop with or without Wi-Fi). Stop it
++	 * before decompression: 0xA5 in bits 31-24 is the stop key (stock's
++	 * own "watchdog disabled" writes 0xA5240000; its reboot writes 0).
++	 */
++	WRITEREG(0xB800311C, 0xA5000000);
++#endif
+ }

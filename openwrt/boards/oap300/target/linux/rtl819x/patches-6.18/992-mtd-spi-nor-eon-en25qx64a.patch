@@ -1,0 +1,30 @@
+From: Netis OAP300 port
+Subject: [PATCH] mtd: spi-nor: eon: add EN25QX64A (Netis OAP300)
+
+The Netis OAP300 (RTL8197FH-VG) carries an EON EN25QX64A, JEDEC id
+1c 71 17, 8 MB. It is not in the EON table, and the generic SFDP
+fallback can't help: the RTL8197F SPI controller driver (spi-sheipa)
+rejects the SFDP read (0x5A) in supports_op. So the chip was left
+unrecognised ("unrecognized JEDEC id bytes: 1c 71 17"), no MTD
+partitions were registered, and the kernel panicked with "Unable to
+mount root fs" ~1.9 s after every boot (2026-12-05 serial capture).
+
+Describe it statically, the same way 486-xm25qh128c-skip-sfdp does for
+the RX23302's flash: skip SFDP, 4K erase (0x20, as the bootloader uses:
+"erase_opcode=0x00000020"). The controller driver only accepts
+single-line operations, so no dual/quad read flags.
+
+--- a/drivers/mtd/spi-nor/eon.c
++++ b/drivers/mtd/spi-nor/eon.c
+@@ -27,6 +27,11 @@ static const struct flash_info eon_nor_p
+ 		.name = "en25qx128a",
+ 		.size = SZ_16M,
+ 	}, {
++		.id = SNOR_ID(0x1c, 0x71, 0x17),
++		.name = "en25qx64a",
++		.size = SZ_8M,
++		.no_sfdp_flags = SPI_NOR_SKIP_SFDP | SECT_4K,
++	}, {
+ 		.id = SNOR_ID(0x1c, 0x30, 0x14),
+ 		.name = "en25q80a",
+ 		.size = SZ_1M,

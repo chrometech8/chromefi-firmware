@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Netis OAP300 outdoor AP: Realtek RTL8197F, 64 MB RAM, 8 MB SPI NOR,
+ * built-in 2.4 GHz 2x2 radio (8197G-class, same driver data as the
+ * RX23302), two RJ45 jacks on the SoC's own switch PHYs.
+ *
+ * Built on the RX23302 port (https://github.com/Elengal/openwrt-rx23302,
+ * GPL-2.0). Every value below was measured on unit 30:07:5C:DA:5D:59 or read
+ * from its stock bootloader (Realtek boot code v3.4.14b), 2026-12-05; see
+ * netis-oap300/PLAN.md and tools/recovery/README.md.
+ */
+
+/dts-v1/;
+
+#include "RTL8197FVG.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	compatible = "netis,oap300", "realtek,rtl8197f-soc";
+	model = "Netis OAP300";
+
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x4000000>;
+	};
+
+	chosen {
+		/*
+		 * stock kernel console: 38400 8N1. A soft lockup or a task hung
+		 * >120 s panics (and so reboots).
+		 *
+		 * rtl8192cd.pcie5g=0: the SoC is the RX23302's RTL8197F-VG (chip
+		 * ID 0x81970001), so its radio runs on the same driver and 8197G
+		 * HAL, but the OAP300 has no RTL8812FE on PCIe slot 0. Without
+		 * it the driver probes the empty slot and panics (build 6);
+		 * with it the slot is skipped (patches/rx23302-wifi-pcie5g.patch).
+		 */
+		bootargs = "console=ttyS0,38400 softlockup_panic=1 hung_task_panic=1 rtl8192cd.pcie5g=0";
+	};
+
+	/*
+	 * Reset button (under the ports). The stock bootloader reads it as
+	 * GPIO port A-D data bit 19 (port C pin 3), input, pressed = 0
+	 * (bootcode 0x8000dac8: lw 0xB800350C, ext bit 19). Holding it at
+	 * power-on is the bootloader's own recovery mode (192.168.1.6),
+	 * whatever this firmware does.
+	 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		reset {
+			label = "reset";
+			gpios = <&gpio0 19 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/*
+	 * LEDs: not mapped yet. The bootloader sets port A-D bit 15 just
+	 * before it jumps to the kernel (bootcode 0x8000e424), probably a
+	 * status LED; to be confirmed on the unit before it goes here.
+	 */
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+/*
+ * Ethernet: no external switch. Both jacks are PHYs of the SoC's own
+ * switch: port 4 = PoE jack = WAN, port 0 = LAN jack (stock: eth1 port 4
+ * VLAN 8, eth0 port 0 VLAN 9). Ports 1-3 exist on the chip but aren't
+ * wired. The properties select the driver's internal-PHY mode (patch
+ * 990-rtl819x-eth-internal-phys): port-based RX VLAN tagging and TX port
+ * selection, no CPU tag, LAN and WAN in separate switch VLANs.
+ *
+ * MAC addresses: the factory block (COMPHS at 0x20000) is compressed, so no
+ * nvmem cell can point at it. The driver starts with a random address;
+ * board.d sets each unit's own MACs from that block (rtlhwset).
+ */
+&ethernet {
+	status = "okay";
+
+	realtek,internal-phys;
+	realtek,wan-port = <4>;
+	realtek,lan-port-mask = <0x01>;
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		/* as on the RX23302: the bus driver's divider makes higher rates unreliable */
+		spi-max-frequency = <15000000>;
+
+		/*
+		 * Flash map. What the stock bootloader requires (read from its code):
+		 *   - kernel header (cr6c) found by scanning 0x10000-0x80000, here 0x35000;
+		 *   - rootfs found by scanning 0x2F0000-0x380000 in 4K steps, with its
+		 *     length field at +8 and a 16-bit sum of 0 over that length.
+		 * So the kernel gets 0x35000-0x2F0000 (2.73 MB) and the rootfs starts
+		 * at the lowest place the bootloader looks, 0x2F0000: ChromeFi needs
+		 * every byte of the 8 MB. The overlay (rootfs_data) is split off right
+		 * after the squashfs (CONFIG_MTD_SPLIT_SQUASHFS_ROOT), so a bigger or
+		 * smaller release just moves it. The bootloader's sum sits in the last
+		 * 2 bytes of the squashfs's own final 4K block (scripts/oap300-image.py),
+		 * never in the overlay, which would erase it.
+		 * Per unit, read-only: bootloader, factory hw settings (MACs, Wi-Fi
+		 * calibration), stock default/current settings, the "netis" copy, and
+		 * stock's data area (kept for a return to stock).
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x000000 0x035000>;
+				read-only;
+			};
+
+			partition@35000 {
+				label = "kernel";
+				reg = <0x035000 0x2bb000>;
+			};
+
+			partition@2f0000 {
+				label = "rootfs";
+				reg = <0x2f0000 0x4a8000>;
+			};
+
+			partition@798000 {
+				label = "netis";
+				reg = <0x798000 0x004000>;
+				read-only;
+			};
+
+			partition@79c000 {
+				label = "stock_data";
+				reg = <0x79c000 0x060000>;
+				read-only;
+			};
+		};
+	};
+};

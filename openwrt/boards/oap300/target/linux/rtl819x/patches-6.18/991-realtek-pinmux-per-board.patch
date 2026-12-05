@@ -1,0 +1,43 @@
+From: chromefi netis-oap300
+Subject: [PATCH] mips: realtek: pin mux per board (Netis OAP300)
+
+rtl_nastroit_vyvody() wrote the RX23302 pin mux on every RTL8197F board.
+On the Netis OAP300 write the values its stock firmware runs with.
+
+---
+--- a/arch/mips/realtek/setup.c
++++ b/arch/mips/realtek/setup.c
+@@ -4,6 +4,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/of_address.h>
+ #include <linux/of_fdt.h>
++#include <linux/of.h>
+ 
+ #include <asm/reboot.h>
+ #include <asm/io.h>
+@@ -187,6 +188,25 @@
+ 		REG32(RTL_PIN_MUX_0800), REG32(RTL_PIN_MUX_0804),
+ 		REG32(RTL_PIN_MUX_0808), REG32(RTL_PIN_MUX_0834));
+ 
++	/*
++	 * Netis OAP300: the values below are the RX23302's pins (RTL8367 SMI,
++	 * its LEDs). On the OAP300 they turned every LED half-lit and left no
++	 * network up at all (first boot, 2026-12-05). Write what the OAP300's
++	 * running stock firmware has instead (V4.0.1.6712, read through
++	 * /proc/rtl865x/memory, 2026-12-05); 0x834 and 0x844 already hold the
++	 * values the RX23302 path would set, so they are left alone.
++	 */
++	if (of_machine_is_compatible("netis,oap300")) {
++		REG32(RTL_PIN_MUX_0800) = 0x10650000;
++		REG32(RTL_PIN_MUX_0804) = 0x71110000;
++		REG32(RTL_PIN_MUX_0808) = 0x08017660;
++		pr_info("realtek: pin mux OAP300 0800=%08x 0804=%08x 0808=%08x 0834=%08x 0844=%08x\n",
++			REG32(RTL_PIN_MUX_0800), REG32(RTL_PIN_MUX_0804),
++			REG32(RTL_PIN_MUX_0808), REG32(RTL_PIN_MUX_0834),
++			REG32(0xB8000844));
++		return 0;
++	}
++
+ 	REG32(RTL_PIN_MUX_0800) = 0x00000000;
+ 	REG32(RTL_PIN_MUX_0804) = 0x00000000;
+ 	REG32(RTL_PIN_MUX_0808) = 0x00000660;

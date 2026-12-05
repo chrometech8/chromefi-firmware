@@ -118,7 +118,7 @@ license_sync_trial_with_server() {
 	}
 
 	_lst_version="$(get_firmware_version)"
-	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started,\"firmware_version\":\"$_lst_version\"}"
+	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started,\"firmware_version\":\"$_lst_version\",\"device_model\":\"$(chromefi_device_model)\"}"
 	resp="$(curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/trial-seen/" 2>/dev/null)"
 	if [ -z "$resp" ]; then
 		echo "$candidate_started"
@@ -314,7 +314,7 @@ license_remote_check() {
 	wan_is_up || return 0
 
 	device_mac="$(get_device_mac)"
-	post_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\"}"
+	post_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"device_model\":\"$(chromefi_device_model)\"}"
 
 	resp="$(curl -s -m "$timeout_secs" -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/validate/" 2>/dev/null)"
 	[ -z "$resp" ] && return 0

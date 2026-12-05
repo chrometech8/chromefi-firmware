@@ -1,5 +1,5 @@
 #!/bin/sh
-# Admin: downloads the latest published comfast_ew71 firmware from
+# Admin: downloads the latest published firmware for this board from
 # ChromeFi Manager and applies it via sysupgrade -- an OpenWrt-to-OpenWrt
 # in-place update, NOT the vendor-firmware transition (that one needs
 # "uncheck Keep settings" on first flash). Settings and /etc/pisowifi/data/
