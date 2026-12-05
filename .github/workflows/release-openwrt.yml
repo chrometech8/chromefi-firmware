@@ -9,8 +9,11 @@ name: release-openwrt
 #   ew71    Comfast EW-71: OpenWrt Image Builder (openwrt/image/build-image.sh)
 #   oap300  Netis OAP300: source build (openwrt/boards/oap300/build.sh); no
 #           Image Builder exists for its chip
-# Both build in parallel; the release job publishes them only when both
-# built, so the two boards never drift apart in version.
+# "boards" picks which to release: both (the default; they build in
+# parallel and are published only when both built), or one alone, e.g. a
+# fix only one board needs. A board left out keeps its current image in
+# Manager; VERSION is bumped either way, so the next release of that board
+# just skips the number.
 on:
   workflow_dispatch:
     inputs:
@@ -18,9 +21,18 @@ on:
         description: "Why are we releasing a new router image?"
         required: true
         type: string
+      boards:
+        description: "Which routers to build and publish"
+        required: true
+        type: choice
+        options:
+          - both
+          - oap300
+          - ew71
+        default: both
 
 permissions:
-  contents: write # needed to commit build-image.sh's own VERSION bump back
+  contents: write # needed to commit the VERSION bump back
 
 concurrency:
   group: release-openwrt
@@ -28,6 +40,7 @@ concurrency:
 
 jobs:
   ew71:
+    if: inputs.boards != 'oap300'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.build.outputs.version }}
@@ -64,18 +77,16 @@ jobs:
           ./build-image.sh
           echo "version=${version_before}" >> "$GITHUB_OUTPUT"
 
-      # Stored relative to openwrt/image: output/<bin> and VERSION (bumped).
-      - name: Keep the image and the bumped VERSION for the release job
+      - name: Keep the image for the release job
         uses: actions/upload-artifact@v4
         with:
           name: ew71
-          path: |
-            openwrt/image/output/chromefi-ew71-v${{ steps.build.outputs.version }}-sysupgrade.bin
-            openwrt/image/VERSION
+          path: openwrt/image/output/chromefi-ew71-v${{ steps.build.outputs.version }}-sysupgrade.bin
           if-no-files-found: error
           retention-days: 7
 
   oap300:
+    if: inputs.boards != 'ew71'
     runs-on: ubuntu-latest
     # A build from scratch compiles the toolchain and the kernel: well
     # over an hour on a hosted runner.
@@ -140,6 +151,11 @@ jobs:
 
   release:
     needs: [ew71, oap300]
+    # Runs when every board asked for built (a board left out is "skipped").
+    if: >-
+      !cancelled() &&
+      needs.ew71.result != 'failure' && needs.oap300.result != 'failure' &&
+      (needs.ew71.result == 'success' || needs.oap300.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -150,12 +166,24 @@ jobs:
           # release boundary, which a depth-1 clone can't see.
           fetch-depth: 0
 
-      - name: Both builds are the same version
+      - name: Every build is this commit's VERSION
+        id: version
+        env:
+          EW71: ${{ needs.ew71.outputs.version }}
+          OAP300: ${{ needs.oap300.outputs.version }}
         run: |
-          if [ "${{ needs.ew71.outputs.version }}" != "${{ needs.oap300.outputs.version }}" ]; then
-            echo "::error::EW71 built v${{ needs.ew71.outputs.version }}, OAP300 v${{ needs.oap300.outputs.version }}" >&2
-            exit 1
-          fi
+          version="$(cat openwrt/image/VERSION)"
+          for built in "$EW71" "$OAP300"; do
+            if [ -n "$built" ] && [ "$built" != "$version" ]; then
+              echo "::error::a board built v$built, VERSION is $version" >&2
+              exit 1
+            fi
+          done
+          boards=""
+          [ -n "$EW71" ] && boards="EW71"
+          [ -n "$OAP300" ] && boards="${boards:+$boards, }OAP300"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
 
       - name: Fetch the images
         uses: actions/download-artifact@v4
@@ -195,14 +223,15 @@ jobs:
           INGEST_URL: https://manager.chrome-technology.com/api/downloads/ingest/
           INGEST_TOKEN: ${{ secrets.FIRMWARE_CI_INGEST_TOKEN }}
           NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
-          VERSION: ${{ needs.ew71.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
           IMAGES: ${{ runner.temp }}/images
+          WITH_EW71: ${{ needs.ew71.result == 'success' }}
+          WITH_OAP300: ${{ needs.oap300.result == 'success' }}
         run: |
-          ew71="$IMAGES/ew71/output/chromefi-ew71-v${VERSION}-sysupgrade.bin"
+          ew71="$IMAGES/ew71/chromefi-ew71-v${VERSION}-sysupgrade.bin"
           oap300="$IMAGES/oap300/chromefi-oap300-v${VERSION}-sysupgrade.bin"
-          for file in "$ew71" "$oap300"; do
-            [ -f "$file" ] || { echo "Expected build output not found: $file" >&2; exit 1; }
-          done
+          if [ "$WITH_EW71" = true ] && [ ! -f "$ew71" ]; then echo "Not found: $ew71" >&2; exit 1; fi
+          if [ "$WITH_OAP300" = true ] && [ ! -f "$oap300" ]; then echo "Not found: $oap300" >&2; exit 1; fi
           publish() { # <device_model> <file>
             curl -fsS -X POST "${INGEST_URL}" \
               -H "X-Firmware-Ingest-Token: ${INGEST_TOKEN}" \
@@ -211,16 +240,20 @@ jobs:
               -F "notes=<${NOTES_FILE}" \
               -F "file=@$2;filename=$(basename "$2")"
           }
-          publish comfast_ew71 "$ew71"
-          publish netis_oap300 "$oap300"
+          # OAP300 first: if Manager refuses it (e.g. not yet deployed with
+          # netis_oap300), nothing reaches the EW-71 fleet either.
+          if [ "$WITH_OAP300" = true ]; then publish netis_oap300 "$oap300"; fi
+          if [ "$WITH_EW71" = true ]; then publish comfast_ew71 "$ew71"; fi
 
       - name: Commit the bumped VERSION
         run: |
-          cp "${{ runner.temp }}/images/ew71/VERSION" openwrt/image/VERSION
+          # The same bump build-image.sh makes in its own checkout: next patch.
+          IFS=. read -r major minor patch < openwrt/image/VERSION
+          echo "${major}.${minor}.$((patch + 1))" > openwrt/image/VERSION
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add openwrt/image/VERSION
-          git commit -m "Release chromefi firmware v${{ needs.ew71.outputs.version }} (EW71, OAP300) [skip ci]"
+          git commit -m "Release chromefi firmware v${{ steps.version.outputs.version }} (${{ steps.version.outputs.boards }}) [skip ci]"
           # main can have moved since this job's own checkout (another
           # workflow run, or someone pushing directly) -- a plain `git push`
           # then gets rejected as non-fast-forward. Rebase the one-file
