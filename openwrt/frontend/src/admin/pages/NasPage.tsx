@@ -238,7 +238,7 @@ function Diagnostics({ gateway }: { gateway: string }) {
           {result && (
             <div className="mt-3 flex flex-col gap-2">
               <Alert tone={result.ok ? 'success' : 'danger'}>{result.summary}</Alert>
-              <pre className="max-h-64 overflow-auto rounded-md border border-border bg-bg p-3 font-mono text-xs text-text">
+              <pre className="max-h-[256px] overflow-auto rounded-md border border-border bg-bg p-3 font-mono text-xs text-text">
                 {result.output}
               </pre>
             </div>

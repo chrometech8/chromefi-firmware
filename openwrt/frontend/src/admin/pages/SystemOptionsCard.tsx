@@ -133,7 +133,7 @@ export function SystemOptionsCard() {
           <Alert tone="warning">
             Nobody can log in to the router over SSH while this is off - not over the WiFi, not over the wired port.
           </Alert>
-          <ul className="flex list-disc flex-col gap-2 pl-5 text-sm text-text">
+          <ul className="flex list-disc flex-col gap-2 pl-[20px] text-sm text-text">
             <li>
               <strong className="text-text-heading">ChromeTech support is locked out too.</strong> They can’t fix or
               check this router remotely until SSH is turned back on.
@@ -185,7 +185,7 @@ export function SystemOptionsCard() {
           <Alert tone="warning">
             Your WiFi is open, so every customer’s phone could reach the router’s SSH login while this is on.
           </Alert>
-          <ul className="flex list-disc flex-col gap-2 pl-5 text-sm text-text">
+          <ul className="flex list-disc flex-col gap-2 pl-[20px] text-sm text-text">
             <li>
               <strong className="text-text-heading">The root password still protects it.</strong> Nobody gets in
               without it, but customers can try.

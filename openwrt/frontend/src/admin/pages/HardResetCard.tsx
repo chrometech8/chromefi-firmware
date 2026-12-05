@@ -80,14 +80,14 @@ export function HardResetCard() {
           <Alert tone="danger">This can’t be undone. Note down your rates and anything else you want to set up again.</Alert>
           <div className="flex flex-col gap-2 text-sm text-text">
             <strong className="text-text-heading">Erased</strong>
-            <ul className="flex list-disc flex-col gap-1 pl-5">
+            <ul className="flex list-disc flex-col gap-1 pl-[20px]">
               <li>Sales, transactions and earnings</li>
               <li>Vouchers, rates, campaigns and the portal design</li>
               <li>Customers’ remaining and paused time</li>
               <li>WiFi name and password, and the admin password (back to the defaults)</li>
             </ul>
             <strong className="text-text-heading">Kept</strong>
-            <ul className="flex list-disc flex-col gap-1 pl-5">
+            <ul className="flex list-disc flex-col gap-1 pl-[20px]">
               <li>The installed firmware version</li>
               {keepLicense && <li>The license and the coinslot pairing</li>}
             </ul>

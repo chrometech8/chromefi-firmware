@@ -193,7 +193,7 @@ function InsertCoinsView({
           <img
             src={coinslotLoadingGif}
             alt=""
-            className="size-24 object-contain"
+            className="size-[96px] object-contain"
             style={{ filter: `drop-shadow(0 0 24px ${theme.accent}73)` }}
           />
         }
@@ -1005,7 +1005,7 @@ export function PortalApp() {
             // No camera in the Wi-Fi sign-in window (see inSignInWindow);
             // the phone's Camera app opens the voucher link instead.
             <div className="flex items-start gap-3 rounded-xl bg-white/10 p-3 text-sm">
-              <CameraIcon className="mt-0.5 size-5 shrink-0" />
+              <CameraIcon className="mt-[2px] size-[20px] shrink-0" />
               <span>
                 <strong>Have a voucher QR?</strong> Open your phone's <strong>Camera</strong> app and point it at the
                 QR, then tap the link that appears. Your time is added automatically.
@@ -1019,7 +1019,7 @@ export function PortalApp() {
               disabled={voucherBusy}
             >
               <span className="flex items-center justify-center gap-2">
-                <CameraIcon className="size-5" />
+                <CameraIcon className="size-[20px]" />
                 Scan QR Code
               </span>
             </Button>

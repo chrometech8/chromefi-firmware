@@ -23,19 +23,19 @@ export function PortalShell({
       {/* Decorative glow accents - purely cosmetic, clipped by the parent's overflow-hidden.
           A slow drift keeps the page feeling alive rather than a static screenshot. */}
       <div
-        className="animate-portal-drift-slow pointer-events-none absolute -top-24 -left-24 size-72 rotate-12 blur-3xl"
+        className="animate-portal-drift-slow pointer-events-none absolute -top-[96px] -left-[96px] size-[288px] rotate-12 blur-3xl"
         style={{ background: `linear-gradient(to bottom right, ${theme.accent}59, transparent)` }}
       />
       <div
-        className="animate-portal-drift-slower pointer-events-none absolute -top-32 -right-16 size-80 -rotate-12 blur-3xl"
+        className="animate-portal-drift-slower pointer-events-none absolute -top-[128px] -right-[64px] size-[320px] -rotate-12 blur-3xl"
         style={{ background: `linear-gradient(to bottom left, ${theme.accentTo}4d, transparent)` }}
       />
       <div
-        className="animate-portal-drift-slow pointer-events-none absolute top-1/3 -right-20 h-64 w-40 rotate-45 blur-2xl"
+        className="animate-portal-drift-slow pointer-events-none absolute top-1/3 -right-[80px] h-[256px] w-[160px] rotate-45 blur-2xl"
         style={{ background: `linear-gradient(to bottom, ${theme.accent2}33, transparent)` }}
       />
       <div
-        className="pointer-events-none absolute bottom-0 left-1/2 h-24 w-[140%] -translate-x-1/2"
+        className="pointer-events-none absolute bottom-0 left-1/2 h-[96px] w-[140%] -translate-x-1/2"
         style={{ background: `radial-gradient(ellipse at bottom, ${theme.accent}40, transparent 70%)` }}
       />
 
@@ -69,7 +69,7 @@ export function PortalHeader({
   return (
     <div className="mb-6 flex flex-col items-center gap-3 text-center">
       {showLogo &&
-        (logo ?? <BrandMark className="size-24" style={{ filter: `drop-shadow(0 0 24px ${theme.accent}73)` }} />)}
+        (logo ?? <BrandMark className="size-[96px]" style={{ filter: `drop-shadow(0 0 24px ${theme.accent}73)` }} />)}
       <div
         className="font-sans text-3xl font-black tracking-tight"
         style={{ textShadow: `0 0 20px ${theme.accent}80` }}
@@ -121,7 +121,7 @@ export function Panel({
 }) {
   return (
     <div
-      className={`w-full rounded-2xl border border-sky-900/60 bg-[#0c1830]/80 p-5 shadow-[0_8px_30px_rgba(0,0,0,0.35)] backdrop-blur-sm ${className}`}
+      className={`w-full rounded-2xl border border-sky-900/60 bg-[#0c1830]/80 p-[20px] shadow-[0_8px_30px_rgba(0,0,0,0.35)] backdrop-blur-sm ${className}`}
       style={style}
     >
       {children}
