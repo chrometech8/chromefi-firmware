@@ -173,12 +173,23 @@ TRANSACTIONS_LOG="$DATA_DIR/transactions.log"
 #    <sessions> <session secs sum> <session count> <first tx epoch>
 #    <pesos per hour x24, comma-separated> <tx per hour x24>
 #    <coin amounts 'pesos:count,...' or -> <campaigns 'id:tx:pesos:secs:last,...' or ->"
-# Every finished day gets a line (zeros included), so the last line says how
-# far summaries reach: readers take days before that from the summaries and
-# the rest from the log (tx_rolled_until, tx_since below).
+# Days without transactions have no line (readers count them as zero),
+# except that the last finished day always has one, short if empty
+# ("<day> 0 0 0 0 0 0 0 0 - - - -": a "-" hour list reads as zeros), so the
+# last line says how far summaries reach: readers take days before that from
+# the summaries and the rest from the log (tx_rolled_until, tx_since below).
 TX_DAILY_FILE="$DATA_DIR/tx_daily.txt"
 TX_KEEP_DAYS=45
 TX_KEEP_LINES=8000
+# tx_prune lets the log run this far past TX_KEEP_LINES before rewriting it
+# (flash wear: about weekly, not daily).
+TX_PRUNE_SLACK=1000
+# The Netis OAP300 has ~560 KiB of overlay in all (8 MB flash): 8000 lines
+# (~400 KB before compression) could fill it. 2000 still covers a busy
+# vendo's last week or two line by line; older days stay in the summaries.
+_tx_board=""
+read -r _tx_board < /tmp/sysinfo/board_name 2>/dev/null
+[ "$_tx_board" = "netis,oap300" ] && TX_KEEP_LINES=2000 TX_PRUNE_SLACK=250
 # Lines pruned from the front of the log so far: transaction ids are this
 # plus the line number, so they stay the same after a prune.
 TX_ID_BASE_FILE="$DATA_DIR/tx_id_base"

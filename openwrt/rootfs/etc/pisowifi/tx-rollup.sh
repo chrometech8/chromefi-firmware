@@ -87,8 +87,16 @@ tx_rollup() {
 			if (start == 0) for (ds in seen) if (start == 0 || ds + 0 < start) start = ds + 0
 			if (start == 0) exit
 			for (ds = start; ds < T; ds += 86400) {
-				# Empty days only within the last year (they only fill gaps).
-				if (!(ds in seen) && T - ds > 366 * 86400) continue
+				# A day without transactions gets no line (readers count a
+				# missing day as zero), except the last finished day, which
+				# marks how far summaries reach (tx_rolled_until): then a
+				# short one. Lines are kept for good, and a router without a
+				# battery clock that jumps months ahead when NTP syncs would
+				# otherwise file a full line of zeros for every day skipped.
+				if (!(ds in seen)) {
+					if (ds + 86400 >= T) printf "%d 0 0 0 0 0 0 0 0 - - - -\n", ds
+					continue
+				}
 				dens = "-"
 				if (dl[ds] != "") {
 					dens = ""; m = split(dl[ds], k, ",")
@@ -122,8 +130,8 @@ tx_prune() {
 	read -r _txp_oldest _ < "$TRANSACTIONS_LOG"
 	case "$_txp_oldest" in '' | *[!0-9]*) _txp_oldest=0 ;; esac
 	_txp_total="$(wc -l < "$TRANSACTIONS_LOG")"
-	# Slack: a week past the age limit, or 1000 lines past the line limit.
-	[ "$_txp_oldest" -lt $(( _txp_cutoff - 7 * 86400 )) ] || [ "$_txp_total" -gt $(( TX_KEEP_LINES + 1000 )) ] || return 0
+	# Slack: a week past the age limit, or TX_PRUNE_SLACK lines past the line limit.
+	[ "$_txp_oldest" -lt $(( _txp_cutoff - 7 * 86400 )) ] || [ "$_txp_total" -gt $(( TX_KEEP_LINES + TX_PRUNE_SLACK )) ] || return 0
 
 	{
 		flock -x 9 2>/dev/null

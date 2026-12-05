@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs once after a firmware update (see 99-chromefi-pisowifi's header for
+# how uci-defaults work). Daily summaries used to get a full line of zeros
+# for every day without transactions; a router without a battery clock
+# that jumped months ahead when NTP synced filed one for every day it
+# skipped (~127 bytes each, kept for good: real space on an 8 MB-flash
+# board). tx-rollup.sh no longer writes them; this drops the ones already
+# there. Readers count a missing day as zero. The last line always stays:
+# it marks how far the summaries reach. Rewritten only if something goes.
+
+. /etc/pisowifi/config.sh
+
+f="$TX_DAILY_FILE"
+[ -s "$f" ] || exit 0
+
+total=$(wc -l < "$f")
+awk -v n="$total" '
+	NR == n { print; next }
+	$2 + 0 == 0 && $3 + 0 == 0 && $4 + 0 == 0 && $5 + 0 == 0 && $6 + 0 == 0 && $12 == "-" && $13 == "-" { next }
+	{ print }
+' "$f" > "$f.tmp" || { rm -f "$f.tmp"; exit 0; }
+
+kept=$(wc -l < "$f.tmp")
+if [ "$kept" -lt "$total" ]; then
+	mv "$f.tmp" "$f"
+	logger -t chromefi "daily summaries: dropped $(( total - kept )) empty days"
+else
+	rm -f "$f.tmp"
+fi
+exit 0
