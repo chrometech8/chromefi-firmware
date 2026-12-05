@@ -389,14 +389,18 @@ clock_from_manager() {
 }
 
 # 0 while there is an internet connection: an IPv4 default route through
-# any interface (see wan_iface), or netifd's "wan" up.
+# any interface (see wan_iface). netifd's "wan" being up is not enough: a
+# WAN with an address but no gateway (an upstream that hands out no
+# router, a DHCP lease still held from a network the cable has left)
+# reaches nothing past its own subnet, and the portal must not tell
+# customers the internet is online then.
 wan_is_up() {
 	# The IPv4 default route, read straight from the kernel's table (the
 	# same one `ip -4 route show default` lists): every portal poll asks.
 	while read -r _wu_if _wu_dst _wu_rest; do
 		[ "$_wu_dst" = "00000000" ] && return 0
 	done < /proc/net/route
-	ubus call network.interface.wan status 2>/dev/null | grep -q '"up": *true'
+	return 1
 }
 
 # mac_lower <mac>: sets $mac to it in lowercase. Every portal poll looks
@@ -590,11 +594,60 @@ ip_for_mac() {
 	'
 }
 
+# session_cap_add <mac> <ip> <remaining secs> <pesos paid>: puts a paid
+# device's IP in its speed-cap set: its speed voucher's vspd_<N>, else the
+# coin-rate tier its pesos reach (none for a voucher-only session without
+# a speed). Used when caps have to be rebuilt: gen-nft.sh's re-admit after
+# a table reload, and session_caps_reconcile.
+session_cap_add() {
+	_ca_vm="$(voucher_mbps "$1")"
+	if [ "$_ca_vm" -gt 0 ] && ensure_vspeed_set "$_ca_vm"; then
+		nft add element inet pisowifi "vspd_$_ca_vm" "{ $2 timeout ${3}s }" 2>/dev/null
+		return
+	fi
+	set -- "$1" "$2" "$3" $(tier_for_pesos "${4:-0}")
+	[ "$4" != "0" ] && nft add element inet pisowifi "tier_$4" "{ $2 timeout ${3}s }" 2>/dev/null
+}
+
+# session_caps_reconcile: every paid device whose address is known but
+# isn't in any speed-cap set gets its cap back (session_cap_add). Caps are
+# keyed by IP, so they go missing when a device's address wasn't known at
+# the moment they were set up: after a reboot (gen-nft.sh's re-admit runs
+# before anyone has spoken; a phone keeps its address without asking DHCP
+# for hours), or when its address changes (lan-guard.sh moving the LAN, a
+# new lease). Without this such a device browses uncapped until its next
+# coin. Run every minute (session-caps.sh): one nft listing, plus an
+# address lookup per paid device.
+session_caps_reconcile() {
+	_sc_now="$(now)"
+	_sc_members=" $(nft list sets inet pisowifi 2>/dev/null | awk '
+		$1 == "set" { name = $2; next }
+		name ~ /^(tier|vspd)_/ {
+			for (i = 1; i <= NF; i++) {
+				t = $i; gsub(/[{},]/, "", t)
+				if (t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) printf "%s ", t
+			}
+		}') "
+	for _sc_f in "$SESSIONS_DIR"/*; do
+		[ -e "$_sc_f" ] || continue
+		read -r _sc_expiry _sc_pesos < "$_sc_f"
+		case "$_sc_expiry" in ''|*[!0-9]*) continue ;; esac
+		_sc_left=$(( _sc_expiry - _sc_now ))
+		[ "$_sc_left" -gt 0 ] || continue
+		_sc_mac="$(basename "$_sc_f" | tr '-' ':')"
+		_sc_ip="$(ip_for_mac "$_sc_mac")"
+		[ -n "$_sc_ip" ] || continue
+		case "$_sc_members" in *" $_sc_ip "*) continue ;; esac
+		session_cap_add "$_sc_mac" "$_sc_ip" "$_sc_left" "${_sc_pesos:-0}"
+		logger -t chromefi "speed cap restored for $_sc_mac at $_sc_ip"
+	done
+}
+
 # Moves a client's IP into the nft set for the tier matching its new
 # cumulative pesos-paid total, removing it from its previous tier's set
 # first (a client is only ever in one tier's set at a time). No-op if the
-# IP can't be resolved yet (ARP hasn't caught up) - the next credit, or
-# gen-nft.sh's own re-admit-on-reload pass, will fix it.
+# IP can't be resolved yet (ARP hasn't caught up) - session-caps.sh adds
+# it within a minute, or the next credit does.
 apply_tier() {
 	mac="$1"; old_pesos="$2"; new_pesos="$3"; ttl="$4"
 	ip="$(ip_for_mac "$mac")"

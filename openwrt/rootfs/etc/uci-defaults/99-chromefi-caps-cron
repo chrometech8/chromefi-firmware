@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs once on first boot (see 99-chromefi-pisowifi's header for how
+# uci-defaults work). Schedules session-caps.sh every minute, idempotently,
+# the same way 99-chromefi-usage-cron does: paid devices get their speed
+# cap back within a minute of it going missing.
+
+CRON_LINE="* * * * * /etc/pisowifi/session-caps.sh"
+CRONTAB_FILE="/etc/crontabs/root"
+
+mkdir -p /etc/crontabs
+touch "$CRONTAB_FILE"
+
+if ! grep -qF "/etc/pisowifi/session-caps.sh" "$CRONTAB_FILE"; then
+	echo "$CRON_LINE" >> "$CRONTAB_FILE"
+fi
+
+[ -x /etc/pisowifi/session-caps.sh ] || chmod +x /etc/pisowifi/session-caps.sh 2>/dev/null
+
+/etc/init.d/cron enable
+/etc/init.d/cron restart
+
+exit 0

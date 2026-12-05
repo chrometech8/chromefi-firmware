@@ -174,13 +174,8 @@ for f in "$SESSIONS_DIR"/*; do
 	ip="$(ip_for_mac "$mac")"
 
 	nft add element inet pisowifi allow "{ $mac timeout ${remaining}s }" 2>/dev/null
+	# Not known yet (at boot nobody has spoken since): session-caps.sh
+	# adds the cap within a minute of the device showing up.
 	[ -z "$ip" ] && continue
-	vm="$(voucher_mbps "$mac")"
-	if [ "$vm" -gt 0 ] && ensure_vspeed_set "$vm"; then
-		nft add element inet pisowifi "vspd_$vm" "{ $ip timeout ${remaining}s }" 2>/dev/null
-		continue
-	fi
-	set -- $(tier_for_pesos "${total_pesos:-0}")
-	tier_amount="$1"
-	[ "$tier_amount" != "0" ] && nft add element inet pisowifi "tier_$tier_amount" "{ $ip timeout ${remaining}s }" 2>/dev/null
+	session_cap_add "$mac" "$ip" "$remaining" "${total_pesos:-0}"
 done
