@@ -100,8 +100,15 @@ export type DashboardData = {
   health: {
     uptime_secs: number
     mem_used_pct: number
+    mem_total_kb: number
+    mem_used_kb: number
     flash_used_pct: number
+    flash_total_kb: number
+    flash_used_kb: number
+    /** 1-minute load average, as /proc/loadavg prints it. */
     cpu_load: string
+    /** CPU busy % (all cores) since the last refresh; null right after a reboot. */
+    cpu_pct: number | null
     wan_up: boolean
     portal_up: boolean
     wifi_up: boolean
@@ -111,6 +118,8 @@ export type DashboardData = {
     license_checked_at: number
     version: string
   }
+  /** [epoch, cpu %, memory %] once a minute for the last hour (RAM, cleared by a reboot). */
+  perf_history: [number, number, number][]
   /** WAN interface byte counters since the router last started. */
   data: { wan_rx_bytes: number; wan_tx_bytes: number }
   /** [package seconds, price] per WiFi rate, for valuing vouchers. */

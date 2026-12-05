@@ -252,8 +252,28 @@ while read -r k v _; do
 done < /proc/meminfo
 mem_used_pct=0
 [ "$mem_t" -gt 0 ] && mem_used_pct=$(( (mem_t - mem_a) * 100 / mem_t ))
-flash_used_pct="$({ df /overlay 2>/dev/null || df / 2>/dev/null; } | awk 'NR == 2 { print ($2 ? int($3 * 100 / $2) : 0); exit }')"
+# "<total KB> <used KB> <used %>" of the writable flash.
+read -r flash_t flash_u flash_used_pct <<EOF
+$({ df /overlay 2>/dev/null || df / 2>/dev/null; } | awk 'NR == 2 { printf "%.0f %.0f %d\n", $2, $3, ($2 ? int($3 * 100 / $2) : 0); exit }')
+EOF
 read -r cpu_load _ < /proc/loadavg
+
+# CPU busy since this page's previous refresh (its own state, apart from
+# the minute recorder's). Right after a reboot or on the first refresh
+# there is no interval yet: fall back to the recorder's last minute.
+[ -d "$PERF_STATE_DIR" ] || mkdir -p "$PERF_STATE_DIR"
+cpu_pct="$(cpu_busy_pct "$PERF_STATE_DIR/cpu.dash")"
+# The last hour, one point a minute (perf-sample.sh): [[epoch,cpu,mem],...].
+perf_json=""
+perf_last_cpu=""
+if [ -r "$PERF_HISTORY_FILE" ]; then
+	while read -r p_ts p_cpu p_mem _; do
+		case "$p_ts$p_cpu$p_mem" in ''|*[!0-9]*) continue ;; esac
+		perf_json="$perf_json${perf_json:+,}[$p_ts,$p_cpu,$p_mem]"
+		perf_last_cpu="$p_cpu"
+	done < "$PERF_HISTORY_FILE"
+fi
+[ -n "$cpu_pct" ] || cpu_pct="${perf_last_cpu:-null}"
 
 wan_up=false
 wan_is_up && wan_up=true
@@ -280,7 +300,9 @@ case "$license_checked" in ''|*[!0-9]*) license_checked=0 ;; esac
 version=""
 [ -r /etc/chromefi-version ] && read -r version < /etc/chromefi-version
 
-printf '"health":{"uptime_secs":%s,"mem_used_pct":%s,"flash_used_pct":%s,"cpu_load":"%s","wan_up":%s,"portal_up":%s,"wifi_up":%s,"coinslot_online":%s,"coinslot_enabled":%s,"license":"%s","license_checked_at":%s,"version":"%s"},' \
-	"${uptime_secs:-0}" "${mem_used_pct:-0}" "${flash_used_pct:-0}" "${cpu_load:-0}" "$wan_up" "$portal_up" "$wifi_up" \
+printf '"health":{"uptime_secs":%s,"mem_used_pct":%s,"mem_total_kb":%s,"mem_used_kb":%s,"flash_used_pct":%s,"flash_total_kb":%s,"flash_used_kb":%s,"cpu_load":"%s","cpu_pct":%s,"wan_up":%s,"portal_up":%s,"wifi_up":%s,"coinslot_online":%s,"coinslot_enabled":%s,"license":"%s","license_checked_at":%s,"version":"%s"},' \
+	"${uptime_secs:-0}" "${mem_used_pct:-0}" "${mem_t:-0}" "$(( ${mem_t:-0} - ${mem_a:-0} ))" \
+	"${flash_used_pct:-0}" "${flash_t:-0}" "${flash_u:-0}" "${cpu_load:-0}" "$cpu_pct" "$wan_up" "$portal_up" "$wifi_up" \
 	"$coinslot_online" "$coinslot_enabled" "$license" "$license_checked" "${version:-unknown}"
+printf '"perf_history":[%s],' "$perf_json"
 printf '"data":{"wan_rx_bytes":%s,"wan_tx_bytes":%s}}\n' "${wan_rx:-0}" "${wan_tx:-0}"

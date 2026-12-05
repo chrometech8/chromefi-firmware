@@ -17,6 +17,10 @@
   --color-accent: #8b5cf6;
   --color-accent-bg: rgba(139, 92, 246, 0.15);
   --color-accent-border: rgba(139, 92, 246, 0.5);
+  /* Second chart series, next to accent as the first (dashboard performance
+     graph). The admin theme (themes.ts adminSeries2) replaces it to suit
+     each accent; this pairs with the violet accent above. */
+  --color-series-2: #0ea5e9;
   --color-success: #4ade80;
   --color-success-bg: rgba(74, 222, 128, 0.15);
   --color-danger: #ef4444;

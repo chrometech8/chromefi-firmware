@@ -2,6 +2,7 @@ import { Spinner, Text } from '@ds'
 import type { Transaction } from '../api.ts'
 import { BarChart } from '../dashboard/BarChart.tsx'
 import { EarningsPanel } from '../dashboard/EarningsPanel.tsx'
+import { PerformancePanel } from '../dashboard/PerformancePanel.tsx'
 import {
   dateLabel,
   formatBytes,
@@ -162,6 +163,10 @@ export function DashboardPage({ onNavigate }: { onNavigate: Navigate }) {
         />
       </div>
 
+      <Section title="Router performance" action="Technical details" onAction={() => onNavigate('system')}>
+        <PerformancePanel data={d} />
+      </Section>
+
       <button
         type="button"
         onClick={() => onNavigate('vouchers')}
@@ -254,11 +259,6 @@ export function DashboardPage({ onNavigate }: { onNavigate: Navigate }) {
               </li>
             ))}
           </ul>
-          <div className="mt-3 grid grid-cols-3 gap-3">
-            <Metric label="CPU load" value={d.health.cpu_load} />
-            <Metric label="Memory" value={`${d.health.mem_used_pct}%`} />
-            <Metric label="Storage" value={`${d.health.flash_used_pct}%`} />
-          </div>
         </Section>
       </div>
 

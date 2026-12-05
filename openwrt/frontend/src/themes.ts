@@ -22,6 +22,10 @@ export type Theme = {
   adminAccent: string
   adminAccentBg: string
   adminAccentBorder: string
+  // Admin: a chart's second series beside adminAccent as the first (the
+  // dashboard's CPU/memory graph). A different hue from adminAccent,
+  // checked for colour-blind separation from it on the dark card.
+  adminSeries2: string
 }
 
 export const THEMES: Theme[] = [
@@ -35,6 +39,7 @@ export const THEMES: Theme[] = [
     adminAccent: '#38bdf8',
     adminAccentBg: 'rgba(56, 189, 248, 0.15)',
     adminAccentBorder: 'rgba(56, 189, 248, 0.5)',
+    adminSeries2: '#8b5cf6',
   },
   {
     id: 'violet',
@@ -46,6 +51,7 @@ export const THEMES: Theme[] = [
     adminAccent: '#8b5cf6',
     adminAccentBg: 'rgba(139, 92, 246, 0.15)',
     adminAccentBorder: 'rgba(139, 92, 246, 0.5)',
+    adminSeries2: '#0ea5e9',
   },
   {
     id: 'emerald',
@@ -57,6 +63,7 @@ export const THEMES: Theme[] = [
     adminAccent: '#34d399',
     adminAccentBg: 'rgba(52, 211, 153, 0.15)',
     adminAccentBorder: 'rgba(52, 211, 153, 0.5)',
+    adminSeries2: '#8b5cf6',
   },
   {
     id: 'sunset',
@@ -68,6 +75,7 @@ export const THEMES: Theme[] = [
     adminAccent: '#fb923c',
     adminAccentBg: 'rgba(251, 146, 60, 0.15)',
     adminAccentBorder: 'rgba(251, 146, 60, 0.5)',
+    adminSeries2: '#0ea5e9',
   },
 ]
 
@@ -86,4 +94,5 @@ export function applyAdminTheme(theme: Theme) {
   root.setProperty('--color-accent', theme.adminAccent)
   root.setProperty('--color-accent-bg', theme.adminAccentBg)
   root.setProperty('--color-accent-border', theme.adminAccentBorder)
+  root.setProperty('--color-series-2', theme.adminSeries2)
 }

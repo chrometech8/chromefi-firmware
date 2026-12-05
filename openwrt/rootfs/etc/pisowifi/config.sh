@@ -245,6 +245,13 @@ USAGE_HOURLY_FILE="$DATA_DIR/usage_hourly.txt"
 USAGE_DEVICES_FILE="$DATA_DIR/usage_devices.txt"
 USAGE_PLAN_FILE="$DATA_DIR/usage_plan.txt"
 USAGE_STATE_DIR="/tmp/pisowifi/usage"
+# Router performance for the dashboard's graph, written by perf-sample.sh
+# (cron, every minute): PERF_HISTORY_FILE holds "<epoch> <cpu %> <memory %>",
+# one line per minute, the last hour only. RAM only: it starts over after a
+# reboot and never wears the flash. The cpu.* files are cpu_busy_pct state.
+PERF_STATE_DIR="/tmp/pisowifi/perf"
+PERF_HISTORY_FILE="$PERF_STATE_DIR/history"
+PERF_HISTORY_POINTS=60
 # Optional vendo-owner-uploaded background image for the client portal's
 # landing page header (logo/title/Internet pill band only - see
 # cgi-bin/portal-bg). Client-side resized/compressed before upload, so
@@ -283,6 +290,39 @@ fi
 # (status alone asked ~6 times). Long-running scripts (daemon, cron) leave
 # it unset and get the live clock.
 now() { if [ -n "$NOW_PINNED" ]; then echo "$NOW_PINNED"; else date +%s; fi; }
+
+# How busy the CPU was (0-100, all cores together) since the last call that
+# used the same state file ("<total jiffies> <idle jiffies> <last %>"), from
+# the "cpu" line of /proc/stat. Builtins only: the dashboard calls this on
+# every refresh. Prints nothing on the first call or after the counters
+# restart. Under ~half a second since that call (two dashboard tabs open)
+# is too short to measure, so it prints the last result again and keeps the
+# state, letting the next call measure the full interval.
+cpu_busy_pct() {
+	_cb_state="$1"
+	read -r _ _cb_u _cb_n _cb_s _cb_i _cb_w _cb_q _cb_sq _cb_st _ < /proc/stat || return 0
+	_cb_idle=$(( _cb_i + ${_cb_w:-0} ))
+	_cb_tot=$(( _cb_u + _cb_n + _cb_s + _cb_idle + ${_cb_q:-0} + ${_cb_sq:-0} + ${_cb_st:-0} ))
+	_cb_pt=""; _cb_pi=""; _cb_pp=""
+	[ -r "$_cb_state" ] && read -r _cb_pt _cb_pi _cb_pp < "$_cb_state"
+	case "$_cb_pt$_cb_pi" in
+		''|*[!0-9]*) echo "$_cb_tot $_cb_idle" > "$_cb_state"; return 0 ;;
+	esac
+	_cb_dt=$(( _cb_tot - _cb_pt ))
+	_cb_di=$(( _cb_idle - _cb_pi ))
+	if [ "$_cb_dt" -lt 0 ] || [ "$_cb_di" -lt 0 ]; then
+		echo "$_cb_tot $_cb_idle" > "$_cb_state"
+		return 0
+	fi
+	if [ "$_cb_dt" -lt 50 ]; then
+		[ -n "$_cb_pp" ] && echo "$_cb_pp"
+		return 0
+	fi
+	[ "$_cb_di" -le "$_cb_dt" ] || _cb_di="$_cb_dt"
+	_cb_pct=$(( (_cb_dt - _cb_di) * 100 / _cb_dt ))
+	echo "$_cb_tot $_cb_idle $_cb_pct" > "$_cb_state"
+	echo "$_cb_pct"
+}
 
 # The internet connection, whatever the ISP setup: a cable to the modem
 # (DHCP, static, PPPoE - netifd "wan"), a WiFi uplink to the ISP's router
