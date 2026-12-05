@@ -117,7 +117,8 @@ license_sync_trial_with_server() {
 		return
 	}
 
-	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started,\"firmware_version\":\"$(get_firmware_version)\"}"
+	_lst_version="$(get_firmware_version)"
+	post_body="{\"device_id\":\"$mac\",\"started_at\":$candidate_started,\"firmware_version\":\"$_lst_version\"}"
 	resp="$(curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "$post_body" "${LICENSE_SERVER_URL}/trial-seen/" 2>/dev/null)"
 	if [ -z "$resp" ]; then
 		echo "$candidate_started"
@@ -135,6 +136,7 @@ license_sync_trial_with_server() {
 	esac
 
 	cfg_dirty; uci set pisowifi.settings.license_trial_synced='1'
+	uci set pisowifi.settings.license_trial_synced_version="$_lst_version"
 	uci commit pisowifi
 	echo "$server_started"
 }
@@ -188,11 +190,14 @@ license_init_trial() {
 # had nothing to sync with) - called from license-check.sh's existing 6h
 # cron, not from any cgi-bin request path, since this is the only place
 # that needs to retry at all. No-op once license_trial_synced is already
-# '1'; cheap enough to just check every run rather than tracking its own
+# '1' for the firmware version running now; cheap enough to just check every run rather than tracking its own
 # separate schedule.
 license_resync_trial_if_needed() {
 	cfg_read _lt_synced license_trial_synced
-	[ "$_lt_synced" = "1" ] && return
+	cfg_read _lt_synced_version license_trial_synced_version
+	# Once more after each firmware update, so ChromeFi Manager's Trial page
+	# shows the version the router runs now, not the one its trial began on.
+	[ "$_lt_synced" = "1" ] && [ "$_lt_synced_version" = "$(get_firmware_version)" ] && return
 
 	cfg_read started license_trial_started_at
 	[ -z "$started" ] && return

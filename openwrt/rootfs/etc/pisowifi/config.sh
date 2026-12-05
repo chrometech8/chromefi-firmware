@@ -144,6 +144,12 @@ DEFAULT_ADMIN_PASSWORD="admin"
 # sha256("chromefi:admin"), as stored in admin_password_hash.
 DEFAULT_ADMIN_PASSWORD_HASH="7e1a88ad0f199c57686b66b03e362bc685f14ca7947119267fec394eec297448"
 ADMIN_PW_DEFAULT_REPORTED="$DATA_DIR/admin_password_default_reported"
+# sha256 of "license key:MAC:shared secret" for the ESP32 coinslot secret
+# ChromeFi Manager last confirmed it saved (it keeps a copy on the machine's
+# record for re-provisioning the coinslot). heartbeat.sh sends the secret
+# whenever this doesn't match: changed on the Settings page, a new license,
+# or the Manager saying it has no readable copy.
+SHARED_SECRET_REPORTED="$DATA_DIR/shared_secret_reported"
 TRANSACTIONS_LOG="$DATA_DIR/transactions.log"
 # The log above keeps only recent transactions (TX_KEEP_DAYS, at most
 # TX_KEEP_LINES): it would otherwise grow for years, until reading it takes

@@ -4,7 +4,9 @@
 # (device-status.sh: uptime, load, memory, WAN, clients...), and carries
 # out what the manager asks back. Today that's only "update to the latest
 # firmware", sent when the owner or an admin presses "Update now" - and
-# the machine's alias, both ways (alias_sync below).
+# the machine's alias, both ways (alias_sync below). It also hands over
+# copies the Manager keeps on the machine's record: the admin page password
+# after a change, and the ESP32 coinslot's shared secret until confirmed.
 #
 # Only for an activated router: its license key + MAC pair is what
 # authenticates it, the same as license-check.sh. The update runs the
@@ -107,6 +109,25 @@ admin_password_reported() {
 	fi
 }
 
+# The ESP32 coinslot shared secret, for ChromeFi Manager's copy on this
+# machine's record: printed when it differs from the one the Manager last
+# confirmed (SHARED_SECRET_REPORTED), nothing otherwise. Only the characters
+# save-settings allows, so it can go into the JSON body as it is.
+shared_secret_mark() {
+	printf '%s' "$license_key:$device_mac:$1" | sha256sum | awk '{print $1}'
+}
+
+shared_secret_to_report() {
+	_ssr="$(uci -q get pisowifi.settings.shared_secret)"
+	[ -n "$_ssr" ] && [ "${#_ssr}" -le 128 ] || return 0
+	case "$_ssr" in *[!A-Za-z0-9_-]*) return 0 ;; esac
+	if [ -s "$SHARED_SECRET_REPORTED" ] &&
+		[ "$(cat "$SHARED_SECRET_REPORTED")" = "$(shared_secret_mark "$_ssr")" ]; then
+		return 0
+	fi
+	printf '%s' "$_ssr"
+}
+
 # heartbeat_post: sends the heartbeat; prints the firmware version the
 # manager wants this router on now, or nothing. Fails on no answer.
 heartbeat_post() {
@@ -126,7 +147,10 @@ heartbeat_post() {
 	_hb_pw_json=""
 	[ -n "$_hb_pw" ] &&
 		_hb_pw_json=",\"admin_password\":\"$(printf '%s' "$_hb_pw" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
-	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias$_hb_pw_json}"
+	_hb_ss="$(shared_secret_to_report)"
+	_hb_ss_json=""
+	[ -n "$_hb_ss" ] && _hb_ss_json=",\"shared_secret\":\"$_hb_ss\""
+	_hb_body="{\"license_key\":\"$license_key\",\"device_id\":\"$device_mac\",\"firmware_version\":\"$(get_firmware_version)\",\"status\":$(device_status_json),\"update_error\":\"$_hb_err\"$_hb_alias$_hb_pw_json$_hb_ss_json}"
 	_hb_resp="$(curl -s -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
 		-d "$_hb_body" "${LICENSE_SERVER_URL}/heartbeat/" 2>/dev/null)" || return 1
 	_hb_code="$(printf '%s' "$_hb_resp" | tail -n 1)"
@@ -147,6 +171,12 @@ heartbeat_post() {
 	if [ -n "$_hb_pw" ] &&
 		[ "$(printf '%s' "$_hb_resp" | jsonfilter -e '@.admin_password_saved' 2>/dev/null)" = "true" ]; then
 		admin_password_reported "$_hb_pw"
+	fi
+	if [ -n "$_hb_ss" ] &&
+		[ "$(printf '%s' "$_hb_resp" | jsonfilter -e '@.shared_secret_saved' 2>/dev/null)" = "true" ]; then
+		shared_secret_mark "$_hb_ss" > "$SHARED_SECRET_REPORTED"
+	elif [ "$(printf '%s' "$_hb_resp" | jsonfilter -e '@.shared_secret_on_record' 2>/dev/null)" = "false" ]; then
+		rm -f "$SHARED_SECRET_REPORTED"  # lost there (e.g. a new Manager secret key): send it again
 	fi
 	printf '%s' "$_hb_resp" | jsonfilter -e '@.update.version' 2>/dev/null | tr -cd 'A-Za-z0-9._+-'
 }
