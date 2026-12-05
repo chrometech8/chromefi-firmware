@@ -7,7 +7,17 @@ import type { CSSProperties, ReactNode } from 'react'
 import { BrandMark } from '../BrandMark.tsx'
 import { DEFAULT_THEME, type Theme } from '../themes.ts'
 
-export function PortalShell({ theme = DEFAULT_THEME, children }: { theme?: Theme; children: ReactNode }) {
+export function PortalShell({
+  theme = DEFAULT_THEME,
+  heroTop = false,
+  children,
+}: {
+  theme?: Theme
+  /** Desktop (lg): start at the very top, no top padding, for a page that
+   * opens with a full-width banner. Phones and tablets are unchanged. */
+  heroTop?: boolean
+  children: ReactNode
+}) {
   return (
     <div className="relative min-h-dvh overflow-hidden bg-[#070d1a] text-white">
       {/* Decorative glow accents - purely cosmetic, clipped by the parent's overflow-hidden.
@@ -32,7 +42,11 @@ export function PortalShell({ theme = DEFAULT_THEME, children }: { theme?: Theme
       {/* justify-center-safe: centred when it fits, top-aligned when the page
           is taller than the screen (plain centring pushes the top of a tall
           page off-screen, where it can't be scrolled back to). */}
-      <div className="relative flex min-h-dvh flex-col items-center justify-center-safe px-4 py-[40px]">{children}</div>
+      <div
+        className={`relative flex min-h-dvh flex-col items-center justify-center-safe px-4 py-[40px] ${heroTop ? 'lg:justify-start lg:pt-0' : ''}`}
+      >
+        {children}
+      </div>
     </div>
   )
 }

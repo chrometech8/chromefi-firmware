@@ -872,7 +872,7 @@ export function PortalApp() {
   const showPackages = () => document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
   return (
-    <PortalShell theme={theme}>
+    <PortalShell theme={theme} heroTop>
       <button
         type="button"
         onClick={() => setMusicMuted((m) => !m)}
@@ -882,33 +882,24 @@ export function PortalApp() {
         <SpeakerIcon muted={musicMuted} className="size-[20px]" />
       </button>
 
-      {/* Phone: one column (hero, connection, tiles, packages, promos).
-          Tablet: the same column, wider. Desktop (lg): two columns - the
-          visual side (hero + promos) left, the controls right. The column
+      {/* Phone: one column (name, hero, connection, tiles, packages, promos).
+          Tablet: the same column, wider. Desktop (lg): the hero runs the full
+          width of the screen at the very top; below it two columns - the
+          connection, tiles and promos left, the packages right. The column
           wrappers are display:contents below lg so their children join this
-          flex column directly, and order-last keeps the promos at the bottom. */}
-      <div className="flex w-full max-w-sm flex-col items-center gap-4 md:max-w-2xl lg:grid lg:max-w-6xl xl:max-w-[1320px] 2xl:max-w-[1560px] lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-start lg:gap-6">
-        {/* The vendo name, as a heading above everything (both columns on
-            desktop). An owner-uploaded banner carries its own branding, so
-            the name only shows with the bundled default banner - never drawn
-            over the image, where it would collide with the banner's text. */}
-        {!status?.portal_bg && (
-          <h1
-            className="w-full truncate px-[48px] text-center font-sans text-[24px] font-black tracking-wide text-white lg:col-span-2 lg:text-xl"
-            style={{ textShadow: `0 0 18px ${theme.accent}b3` }}
-          >
-            {portalTitle}
-          </h1>
-        )}
-        <div className="contents lg:flex lg:flex-col lg:gap-6">
+          flex column directly; -order-1 keeps the name above the hero and
+          order-last the promos at the bottom on phones. */}
+      <div className="flex w-full max-w-sm flex-col items-center gap-4 md:max-w-2xl lg:max-w-none lg:gap-6">
         {/* Hero: the owner's banner (Settings) or the bundled default, in the
-            banner's own shape (on desktop never taller than 2:1, so the page
-            fits one screen). FitImage shows the whole image either way and
-            fills any spare width with a blurred copy. The internet badge sits
-            under the image, not on it, so it never covers the artwork. */}
-        <div className="flex w-full flex-col items-center gap-3">
+            banner's own shape. On desktop it spans the screen edge to edge,
+            no taller than 60% of the screen so the controls stay in view (a
+            3:1 banner fills the width at 1920x1080 and 1366x768). FitImage
+            shows the whole image either way and fills any spare width with
+            a blurred copy. The internet badge sits under the
+            image, not on it, so it never covers the artwork. */}
+        <div className="flex w-full flex-col items-center gap-3 lg:w-screen">
           <div
-            className="relative aspect-[var(--hero-ar)] w-full overflow-hidden rounded-[20px] border border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.4)] lg:aspect-[max(var(--hero-ar),2)]"
+            className="relative aspect-[var(--hero-ar)] w-full overflow-hidden rounded-[20px] border border-white/10 shadow-[0_8px_30px_rgba(0,0,0,0.4)] lg:aspect-auto lg:h-[min(calc(100vw/var(--hero-ar)),60vh)] lg:rounded-none lg:border-x-0 lg:border-t-0"
             style={{ '--hero-ar': heroRatio } as CSSProperties}
           >
             <FitImage src={bgUrl} />
@@ -918,77 +909,93 @@ export function PortalApp() {
           </Pill>
         </div>
 
-        <div className="order-last w-full lg:order-none">
-          <PromoCarousel promos={promos} theme={theme} onOpen={showPackages} />
-        </div>
-        </div>
+        {/* The vendo name. An owner-uploaded banner carries its own branding,
+            so the name only shows with the bundled default banner - never
+            drawn over the image, where it would collide with its text. Above
+            the hero on phones, under it on desktop. */}
+        {!status?.portal_bg && (
+          <h1
+            className="-order-1 w-full truncate px-[48px] text-center font-sans text-[24px] font-black tracking-wide text-white lg:order-none lg:text-xl"
+            style={{ textShadow: `0 0 18px ${theme.accent}b3` }}
+          >
+            {portalTitle}
+          </h1>
+        )}
 
-        <div className="contents lg:flex lg:flex-col lg:gap-4">
-        <ConnectionCard
-          connected={connected}
-          paused={paused}
-          displaySecs={sessionSecs}
-          pausedSecs={status?.paused_remaining_secs ?? 0}
-          sessionPesos={status?.session_pesos ?? 0}
-          mbps={status?.mbps ?? 0}
-          ip={status?.ip ?? ''}
-          mac={status?.mac ?? ''}
-          theme={theme}
-        />
-
-        {!!status?.coinslot_busy && <Pill tone="neutral">Someone else is paying - please wait</Pill>}
-
-        <div className={`grid w-full gap-3 ${connected || paused ? 'grid-cols-4' : 'grid-cols-3'}`}>
-          <ActionTile
-            icon={<CoinIcon className="size-[22px]" />}
-            label={coinBusy ? 'Wait...' : 'Insert Coins'}
-            onPress={handleInsertCoins}
-            from={theme.accent}
-            to={theme.accentTo}
-            disabled={coinsDisabled}
-            shimmer
-          />
-          <ActionTile
-            icon={<TicketIcon className="size-[22px]" />}
-            label="Use Voucher"
-            onPress={() => setVoucherOpen(true)}
-            from={theme.accent2}
-            to={theme.accent2To}
-          />
-          <ActionTile icon={<LayersIcon className="size-[22px]" />} label="Packages" onPress={showPackages} from="#1e3a5f" to="#0f2440" />
-          {connected && status?.pause_enabled !== 0 && (
-            <ActionTile
-              icon={<PauseIcon className="size-[22px]" />}
-              label={pauseBusy ? 'Pausing...' : 'Pause'}
-              onPress={handlePause}
-              from="#334155"
-              to="#1e293b"
-              disabled={pauseBusy}
+        <div className="contents lg:grid lg:w-full lg:max-w-6xl lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-start lg:gap-6 xl:max-w-[1320px] 2xl:max-w-[1560px]">
+          <div className="contents lg:flex lg:flex-col lg:gap-4">
+            <ConnectionCard
+              connected={connected}
+              paused={paused}
+              displaySecs={sessionSecs}
+              pausedSecs={status?.paused_remaining_secs ?? 0}
+              sessionPesos={status?.session_pesos ?? 0}
+              mbps={status?.mbps ?? 0}
+              ip={status?.ip ?? ''}
+              mac={status?.mac ?? ''}
+              theme={theme}
             />
-          )}
-          {paused && (
-            <ActionTile
-              icon={<PlayIcon className="size-[22px]" />}
-              label={pauseBusy ? 'Resuming...' : 'Resume'}
-              onPress={handleResume}
-              from="#059669"
-              to="#047857"
-              disabled={pauseBusy}
-            />
-          )}
-        </div>
-        {!status?.coinslot_online && <div className="text-center text-sm text-white/60">The coin slot is offline right now. Vouchers still work.</div>}
-        {coinError && <div className="text-center text-sm text-rose-400">{coinError}</div>}
-        {pauseError && <div className="text-center text-sm text-rose-400">{pauseError}</div>}
 
-        <PackagesCard
-          rows={packages}
-          popular={popular}
-          onBuy={handleInsertCoins}
-          buyDisabled={coinsDisabled}
-          buyBusy={coinBusy}
-          theme={theme}
-        />
+            {!!status?.coinslot_busy && <Pill tone="neutral">Someone else is paying - please wait</Pill>}
+
+            <div className={`grid w-full gap-3 ${connected || paused ? 'grid-cols-4' : 'grid-cols-3'}`}>
+              <ActionTile
+                icon={<CoinIcon className="size-[22px]" />}
+                label={coinBusy ? 'Wait...' : 'Insert Coins'}
+                onPress={handleInsertCoins}
+                from={theme.accent}
+                to={theme.accentTo}
+                disabled={coinsDisabled}
+                shimmer
+              />
+              <ActionTile
+                icon={<TicketIcon className="size-[22px]" />}
+                label="Use Voucher"
+                onPress={() => setVoucherOpen(true)}
+                from={theme.accent2}
+                to={theme.accent2To}
+              />
+              <ActionTile icon={<LayersIcon className="size-[22px]" />} label="Packages" onPress={showPackages} from="#1e3a5f" to="#0f2440" />
+              {connected && status?.pause_enabled !== 0 && (
+                <ActionTile
+                  icon={<PauseIcon className="size-[22px]" />}
+                  label={pauseBusy ? 'Pausing...' : 'Pause'}
+                  onPress={handlePause}
+                  from="#334155"
+                  to="#1e293b"
+                  disabled={pauseBusy}
+                />
+              )}
+              {paused && (
+                <ActionTile
+                  icon={<PlayIcon className="size-[22px]" />}
+                  label={pauseBusy ? 'Resuming...' : 'Resume'}
+                  onPress={handleResume}
+                  from="#059669"
+                  to="#047857"
+                  disabled={pauseBusy}
+                />
+              )}
+            </div>
+            {!status?.coinslot_online && <div className="text-center text-sm text-white/60">The coin slot is offline right now. Vouchers still work.</div>}
+            {coinError && <div className="text-center text-sm text-rose-400">{coinError}</div>}
+            {pauseError && <div className="text-center text-sm text-rose-400">{pauseError}</div>}
+
+            <div className="order-last w-full lg:order-none">
+              <PromoCarousel promos={promos} theme={theme} onOpen={showPackages} />
+            </div>
+          </div>
+
+          <div className="contents lg:block">
+            <PackagesCard
+              rows={packages}
+              popular={popular}
+              onBuy={handleInsertCoins}
+              buyDisabled={coinsDisabled}
+              buyBusy={coinBusy}
+              theme={theme}
+            />
+          </div>
         </div>
       </div>
 
