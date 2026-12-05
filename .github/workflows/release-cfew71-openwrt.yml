@@ -1,0 +1,135 @@
+name: release-cfew71-openwrt
+
+# Manual only -- a router firmware release affects physical devices in the
+# field, not just a web app redeploy, so publishing a new version is a
+# deliberate action, not automatic on every commit to rootfs/frontend.
+#
+# Comfast EW-71 only: OpenWrt Image Builder (openwrt/image/build-image.sh),
+# version openwrt/image/VERSION, published to ChromeFi Manager as
+# comfast_ew71. The Netis OAP300 releases on its own
+# (release-netisoap300-openwrt, its own VERSION).
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Why are we releasing a new Comfast EW-71 image?"
+        required: true
+        type: string
+
+permissions:
+  contents: write # needed to commit build-image.sh's own VERSION bump back
+
+concurrency:
+  group: release-cfew71-openwrt
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history, not the default shallow single commit -- the
+          # release-notes step below walks commit log back to the last
+          # release boundary, which a depth-1 clone can't see.
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: openwrt/frontend/package-lock.json
+
+      - name: Build router admin/client frontend
+        working-directory: openwrt/frontend
+        run: |
+          npm ci
+          npm run build
+
+      # OpenWrt's Image Builder (what build-image.sh uses) only repacks
+      # prebuilt .ipk packages -- it never compiles C, so this is a much
+      # lighter prerequisite list than a full OpenWrt source build needs.
+      - name: Install Image Builder prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev gawk git gettext zlib1g-dev unzip python3 python3-pip file wget fakeroot zstd
+
+      - name: Build the sysupgrade .bin (auto-bumps VERSION on success)
+        id: build
+        working-directory: openwrt/image
+        run: |
+          version_before="$(cat VERSION)"
+          ./build-image.sh
+          echo "version=${version_before}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes from commit history
+        id: notes
+        run: |
+          # Boundary = the VERSION-bump commit this workflow made the last
+          # time it published a build (see "Commit the bumped VERSION"
+          # below) -- everything after that touching openwrt/ (rootfs,
+          # frontend, image), except other boards' files, is what's
+          # actually new in this image. Falls back to the last 20 such
+          # commits when there's no prior bump commit to anchor on (the
+          # very first release).
+          prev_sha="$(git log --grep='^Release chromefi-ew71 firmware v' --format='%H' -n 1 || true)"
+          notes_file="${RUNNER_TEMP}/release-notes.txt"
+          paths="openwrt :(exclude)openwrt/boards"
+          if [ -n "$prev_sha" ]; then
+            git log --no-merges --format='- %s' "${prev_sha}..HEAD" -- $paths > "$notes_file"
+          else
+            git log --no-merges --format='- %s' -n 20 -- $paths > "$notes_file"
+          fi
+          if [ ! -s "$notes_file" ]; then
+            echo "No functional changes recorded for this build." > "$notes_file"
+          fi
+          {
+            echo
+            echo "Built by GitHub Actions from commit ${GITHUB_SHA:0:7}."
+          } >> "$notes_file"
+          # The backend's notes field caps at 20000 chars -- stay well under it.
+          head -c 19000 "$notes_file" > "${notes_file}.trunc" && mv "${notes_file}.trunc" "$notes_file"
+          echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to ChromeFi Manager
+        env:
+          INGEST_URL: https://manager.chrome-technology.com/api/downloads/ingest/
+          INGEST_TOKEN: ${{ secrets.FIRMWARE_CI_INGEST_TOKEN }}
+        run: |
+          version="${{ steps.build.outputs.version }}"
+          file="openwrt/image/output/chromefi-ew71-v${version}-sysupgrade.bin"
+          if [ ! -f "$file" ]; then
+            echo "Expected build output not found: $file" >&2
+            exit 1
+          fi
+          curl -fsS -X POST "${INGEST_URL}" \
+            -H "X-Firmware-Ingest-Token: ${INGEST_TOKEN}" \
+            -F "device_model=comfast_ew71" \
+            -F "version=${version}" \
+            -F "notes=<${{ steps.notes.outputs.notes_file }}" \
+            -F "file=@${file};filename=chromefi-ew71-v${version}-sysupgrade.bin"
+
+      - name: Commit the bumped VERSION
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add openwrt/image/VERSION
+          git commit -m "Release chromefi-ew71 firmware v${{ steps.build.outputs.version }} [skip ci]"
+          # main can have moved since this job's own checkout (another
+          # workflow run, or someone pushing directly) -- a plain `git push`
+          # then gets rejected as non-fast-forward. Rebase the one-file
+          # VERSION-bump commit onto whatever's newest and retry rather than
+          # failing the whole release over a race that has nothing to do
+          # with this build.
+          for attempt in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push rejected (main moved) -- rebasing and retrying ($attempt/5)..."
+            git fetch origin main
+            git rebase origin/main
+          done
+          echo "::error::Could not push the VERSION bump after 5 attempts" >&2
+          exit 1

@@ -27,8 +27,8 @@ git pull         # takes the release workflows' VERSION bumps first
 git push
 ```
 
-Then run **Actions -> release-openwrt** (and/or release-esp32,
-release-flasher) as described below.
+Then run **Actions -> release-cfew71-openwrt** / **release-netisoap300-openwrt**
+(and/or release-esp32, release-flasher) as described below.
 
 Signs it went to the wrong place: `git push` prints `* [new branch]`, or
 GitHub shows a yellow "had recent pushes ... Compare & pull request"
@@ -48,13 +48,17 @@ repeat the merge: `git checkout feat/x && git rebase main && git checkout main`.
 
 ## Releasing a new build
 
-All three releases are manual (`workflow_dispatch`) -- shipping new
+All four releases are manual (`workflow_dispatch`) -- shipping new
 firmware or a new build of the app customers use to flash hardware isn't
 a routine web redeploy, so publishing is a deliberate action:
 
-- **Actions -> release-openwrt -> Run workflow** -- builds the router
-  sysupgrade `.bin` (Image Builder, not a full source build -- a few
-  minutes, not hours) and uploads it.
+- **Actions -> release-cfew71-openwrt -> Run workflow** -- builds the
+  Comfast EW-71 sysupgrade `.bin` (Image Builder, not a full source
+  build -- a few minutes, not hours) and uploads it.
+- **Actions -> release-netisoap300-openwrt -> Run workflow** -- builds
+  the Netis OAP300 images from source (over an hour; no Image Builder
+  exists for its chip), uploads the sysupgrade `.bin` and keeps the
+  recovery `.bin` (first install from stock) with the run.
 - **Actions -> release-esp32 -> Run workflow** -- builds the ESP32
   firmware (PlatformIO) and uploads it as a zip (bootloader/partitions/
   boot_app0/firmware `.bin`s + `manifest.json`). Also drops the freshly

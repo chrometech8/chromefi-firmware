@@ -1,6 +1,6 @@
 ---
 name: release-guide
-description: Work out which ChromeFi release workflows (release-openwrt, release-esp32, release-flasher) a change needs, in what order, and what to check after they run. Advisory only, it never triggers a release. Use when a fix or feature in this repo is done and needs to reach routers, ESP32 boards, or Flasher users, or when a user reports a fix "still not working" in the field.
+description: Work out which ChromeFi release workflows (release-cfew71-openwrt, release-netisoap300-openwrt, release-esp32, release-flasher) a change needs, in what order, and what to check after they run. Advisory only, it never triggers a release. Use when a fix or feature in this repo is done and needs to reach routers, ESP32 boards, or Flasher users, or when a user reports a fix "still not working" in the field.
 ---
 
 # Release guide (advice only)
@@ -17,7 +17,9 @@ git log --oneline <last-bump>..HEAD -- openwrt/ esp32/ flasher/
 
 | Changed | Workflow | Reaches users how |
 |---|---|---|
-| `openwrt/rootfs/**`, `openwrt/frontend/**`, `openwrt/image/**` | `release-openwrt` | Router firmware update from the admin dashboard (sysupgrade). No ESP32 reflash. |
+| `openwrt/rootfs/**`, `openwrt/frontend/**` (shared by both routers) | `release-cfew71-openwrt` and/or `release-netisoap300-openwrt`, for each router that should get it | Router firmware update from the admin dashboard or Manager's Update now (sysupgrade). No ESP32 reflash. |
+| `openwrt/image/**` | `release-cfew71-openwrt` | Same, Comfast EW-71 only. |
+| `openwrt/boards/oap300/**` | `release-netisoap300-openwrt` (over an hour) | Same, Netis OAP300 only. |
 | `esp32/pisowifi_coinslot/**` | `release-esp32` | Reflash the ESP32 with the Flasher. It fetches the new version from ChromeFi Manager. |
 | `esp32/**` and the Flasher's bundled fallback matters (offline use) | `release-esp32` **then** `release-flasher` | `release-esp32` commits the new build into `flasher/firmware/`; the Flasher only bundles it after its own release. |
 | `flasher/app/**`, `flasher/build.ps1`, `flasher/requirements.txt` | `release-flasher` | Users download the new Flasher zip from Downloads. |

@@ -1,6 +1,6 @@
 name: release-esp32
 
-# Manual only -- see release-openwrt.yml's own comment, same reasoning.
+# Manual only -- see release-cfew71-openwrt.yml's own comment, same reasoning.
 on:
   workflow_dispatch:
     inputs:

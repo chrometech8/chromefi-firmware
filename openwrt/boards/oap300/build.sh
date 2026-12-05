@@ -21,8 +21,9 @@
 #      and the OAP300's own first-boot fix (overlay after a recovery upload).
 # Then config from oap300.diffconfig, and make.
 #
-# Version: openwrt/image/VERSION, the same number as the EW71 build. Not
-# bumped here: release-openwrt bumps it once for both boards.
+# Version: this directory's VERSION, the OAP300's own (the EW71's is
+# openwrt/image/VERSION). Not bumped here: release-netisoap300-openwrt
+# bumps it after publishing.
 #
 # Outputs, in openwrt/image/output/:
 #   chromefi-oap300-v<version>-sysupgrade.bin  ChromeFi Manager / admin update
@@ -46,7 +47,7 @@ RX23302_URL=https://github.com/Elengal/openwrt-rx23302
 RX23302_COMMIT=6eaac33
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 2)}
 FRONTEND_DIST="$OPENWRT_SRC/frontend/dist"
-VERSION=$(cat "$OPENWRT_SRC/image/VERSION")
+VERSION=$(cat "$HERE/VERSION")
 OUTPUT_DIR="$OPENWRT_SRC/image/output"
 
 say() { printf '\n=== %s\n' "$*"; }

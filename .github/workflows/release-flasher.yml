@@ -1,6 +1,6 @@
 name: release-flasher
 
-# Manual only -- see release-openwrt.yml's own comment, same reasoning:
+# Manual only -- see release-cfew71-openwrt.yml's own comment, same reasoning:
 # this ships the actual desktop app a customer runs to flash hardware,
 # not a routine web redeploy, so publishing a new build is a deliberate
 # action.
